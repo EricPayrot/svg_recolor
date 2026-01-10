@@ -1,0 +1,408 @@
+// Data types and state management for SVG Recolor app
+
+export interface DocumentState {
+  version: number;
+  inputSvgText: string | null;
+  strippedSvgText: string | null;
+  globals: {
+    globalStrokeWidth: number;
+    palette: string[];
+  };
+  layers: Layer[];
+  ui: {
+    expandedKeys: Record<string, boolean>;
+  };
+}
+
+export interface Layer {
+  id: string;
+  name: string;
+  enabled: boolean;
+  selections: SelectionNode[];
+  process: ProcessNode;
+}
+
+export type SelectionNode =
+  | { type: 'random'; enabled: boolean; params: { percent: number; seed: number } }
+  | { type: 'box'; enabled: boolean; params: { rect: null | { x: number; y: number; w: number; h: number } } }
+  | { type: 'polygon'; enabled: boolean; params: { points: { x: number; y: number }[] } }
+  | { type: 'preservePrevious'; enabled: boolean; params: {} };
+
+export type ProcessNode =
+  | { type: 'none'; params: {} }
+  | { type: 'fillSolid'; params: { color: string } }
+  | { type: 'stroke'; params: { width: number; color: string } }
+  | { type: 'fillGradient'; params: { angleDeg: number; stops: { t: number; color: string }[] } }
+  | { type: 'fillFromImage'; params: { imageDataUrl: string | null; fit: 'stretch' } }
+  | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } };
+
+export type Action =
+  | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
+  | { type: 'SET_STRIPPED_SVG_TEXT'; payload: string }
+  | { type: 'TOGGLE_EXPANDED'; payload: string }
+  | { type: 'SET_GLOBAL_STROKE_WIDTH'; payload: number }
+  | { type: 'ADD_LAYER'; payload: {} }
+  | { type: 'DELETE_LAYER'; payload: { layerId: string } }
+  | { type: 'DUPLICATE_LAYER'; payload: { layerId: string } }
+  | { type: 'RENAME_LAYER'; payload: { layerId: string; name: string } }
+  | { type: 'REORDER_LAYER'; payload: { layerId: string; direction: 'up' | 'down' } }
+  | { type: 'SET_LAYER_ENABLED'; payload: { layerId: string; enabled: boolean } }
+  | { type: 'ADD_SELECTION'; payload: { layerId: string; selectionType: SelectionNode['type'] } }
+  | { type: 'DELETE_SELECTION'; payload: { layerId: string; selectionIndex: number } }
+  | { type: 'REORDER_SELECTION'; payload: { layerId: string; selectionIndex: number; direction: 'up' | 'down' } }
+  | { type: 'TOGGLE_SELECTION_ENABLED'; payload: { layerId: string; selectionIndex: number } }
+  | { type: 'SET_SELECTION_PARAM'; payload: { layerId: string; selectionIndex: number; param: string; value: any } }
+  | { type: 'SET_PROCESS_TYPE'; payload: { layerId: string; processType: ProcessNode['type'] } }
+  | { type: 'SET_PROCESS_PARAM'; payload: { layerId: string; param: string; value: any } }
+  | { type: 'LOAD_DOCUMENT'; payload: DocumentState };
+
+function getDefaultSelectionParams(type: SelectionNode['type']): SelectionNode['params'] {
+  switch (type) {
+    case 'random':
+      return { percent: 50, seed: Math.floor(Math.random() * 10000) };
+    case 'box':
+      return { rect: null };
+    case 'polygon':
+      return { points: [] };
+    case 'preservePrevious':
+      return {};
+    default:
+      return {};
+  }
+}
+
+function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params'] {
+  switch (type) {
+    case 'none':
+      return {};
+    case 'fillSolid':
+      return { color: '#ff0000' };
+    case 'stroke':
+      return { width: 2, color: '#000000' };
+    case 'fillGradient':
+      return { angleDeg: 0, stops: [{ t: 0, color: '#ffffff' }, { t: 1, color: '#000000' }] };
+    case 'fillFromImage':
+      return { imageDataUrl: null, fit: 'stretch' };
+    case 'fillFromPalette':
+      return { mode: 'random' as const, seed: Math.floor(Math.random() * 10000) };
+    default:
+      return {};
+  }
+}
+
+export function createDefaultState(): DocumentState {
+  return {
+    version: 1,
+    inputSvgText: null,
+    strippedSvgText: null,
+    globals: {
+      globalStrokeWidth: 1,
+      palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff'],
+    },
+    layers: [
+      {
+        id: 'layer-1',
+        name: 'Layer 1',
+        enabled: true,
+        selections: [],
+        process: { type: 'none', params: {} },
+      },
+    ],
+    ui: {
+      expandedKeys: {
+        'global': true,
+        'layers': true,
+        'layer:layer-1': true,
+        'layer:layer-1:selections': true,
+        'layer:layer-1:process': true,
+      },
+    },
+  };
+}
+
+export function reducer(state: DocumentState, action: Action): DocumentState {
+  switch (action.type) {
+    case 'SET_INPUT_SVG_TEXT':
+      return { ...state, inputSvgText: action.payload };
+
+    case 'SET_STRIPPED_SVG_TEXT':
+      return { ...state, strippedSvgText: action.payload };
+
+    case 'TOGGLE_EXPANDED':
+      const newExpandedKeys = { ...state.ui.expandedKeys };
+      const isExpanding = !state.ui.expandedKeys[action.payload];
+
+      // If expanding a main layer (not a subsection), collapse all other layer-related keys
+      if (isExpanding && action.payload.startsWith('layer:') && action.payload.split(':').length === 2) {
+        // This is a main layer key like 'layer:layer-1', not a subsection like 'layer:layer-1:selections'
+        Object.keys(newExpandedKeys).forEach(key => {
+          if (key.startsWith('layer:') && key !== action.payload) {
+            // Collapse all other layer-related keys
+            newExpandedKeys[key] = false;
+          }
+        });
+      }
+
+      newExpandedKeys[action.payload] = isExpanding;
+      return {
+        ...state,
+        ui: {
+          ...state.ui,
+          expandedKeys: newExpandedKeys,
+        },
+      };
+
+    case 'SET_GLOBAL_STROKE_WIDTH':
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          globalStrokeWidth: action.payload,
+        },
+      };
+
+    case 'SET_LAYER_ENABLED':
+      return {
+        ...state,
+        layers: state.layers.map(layer =>
+          layer.id === action.payload.layerId
+            ? { ...layer, enabled: action.payload.enabled }
+            : layer
+        ),
+      };
+
+    case 'ADD_LAYER':
+      const newLayerId = `layer-${Date.now()}`;
+      const newLayer: Layer = {
+        id: newLayerId,
+        name: `Layer ${state.layers.length + 1}`,
+        enabled: true,
+        selections: [],
+        process: { type: 'none', params: {} },
+      };
+      return {
+        ...state,
+        layers: [...state.layers, newLayer],
+      } as DocumentState;
+
+    case 'DELETE_LAYER':
+      if (state.layers.length <= 1) return state; // Must have at least one layer
+      return {
+        ...state,
+        layers: state.layers.filter(layer => layer.id !== action.payload.layerId),
+      };
+
+    case 'DUPLICATE_LAYER':
+      const layerToDuplicate = state.layers.find(layer => layer.id === action.payload.layerId);
+      if (!layerToDuplicate) return state;
+
+      const layerIndex = state.layers.findIndex(layer => layer.id === action.payload.layerId);
+      const duplicatedLayer: Layer = {
+        id: `layer-${Date.now()}`,
+        name: `${layerToDuplicate.name} Copy`,
+        enabled: layerToDuplicate.enabled,
+        selections: layerToDuplicate.selections.map(sel => ({ ...sel })) as SelectionNode[],
+        process: { ...layerToDuplicate.process } as ProcessNode,
+      };
+
+      return {
+        ...state,
+        layers: [
+          ...state.layers.slice(0, layerIndex + 1),
+          duplicatedLayer,
+          ...state.layers.slice(layerIndex + 1),
+        ],
+      } as DocumentState;
+
+    case 'RENAME_LAYER':
+      return {
+        ...state,
+        layers: state.layers.map(layer =>
+          layer.id === action.payload.layerId
+            ? { ...layer, name: action.payload.name }
+            : layer
+        ),
+      };
+
+    case 'REORDER_LAYER':
+      const currentIndex = state.layers.findIndex(layer => layer.id === action.payload.layerId);
+      if (currentIndex === -1) return state;
+
+      const newIndex = action.payload.direction === 'up'
+        ? Math.max(0, currentIndex - 1)
+        : Math.min(state.layers.length - 1, currentIndex + 1);
+
+      if (newIndex === currentIndex) return state;
+
+      const newLayers = [...state.layers];
+      const [movedLayer] = newLayers.splice(currentIndex, 1);
+      newLayers.splice(newIndex, 0, movedLayer);
+
+      return {
+        ...state,
+        layers: newLayers,
+      };
+
+    case 'ADD_SELECTION':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+
+          const defaultParams = getDefaultSelectionParams(action.payload.selectionType);
+          const newSelection = {
+            type: action.payload.selectionType,
+            enabled: true,
+            params: defaultParams,
+          } as any;
+
+          return {
+            ...layer,
+            selections: [...layer.selections, newSelection],
+          };
+        }) as Layer[],
+      } as DocumentState;
+
+    case 'DELETE_SELECTION':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+          return {
+            ...layer,
+            selections: layer.selections.filter((_, index) => index !== action.payload.selectionIndex),
+          };
+        }),
+      };
+
+    case 'REORDER_SELECTION':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+
+          const { selectionIndex, direction } = action.payload;
+          const newIndex = direction === 'up'
+            ? Math.max(0, selectionIndex - 1)
+            : Math.min(layer.selections.length - 1, selectionIndex + 1);
+
+          if (newIndex === selectionIndex) return layer;
+
+          const newSelections = [...layer.selections];
+          const [movedSelection] = newSelections.splice(selectionIndex, 1);
+          newSelections.splice(newIndex, 0, movedSelection);
+
+          return {
+            ...layer,
+            selections: newSelections,
+          };
+        }),
+      };
+
+    case 'TOGGLE_SELECTION_ENABLED':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+          return {
+            ...layer,
+            selections: layer.selections.map((selection, index) => {
+              if (index !== action.payload.selectionIndex) return selection;
+              return {
+                ...selection,
+                enabled: !selection.enabled,
+              } as SelectionNode;
+            }),
+          };
+        }),
+      };
+
+    case 'SET_SELECTION_PARAM':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+          return {
+            ...layer,
+            selections: layer.selections.map((selection, index) => {
+              if (index !== action.payload.selectionIndex) return selection;
+              return {
+                ...selection,
+                params: {
+                  ...selection.params,
+                  [action.payload.param]: action.payload.value,
+                },
+              } as SelectionNode;
+            }),
+          };
+        }),
+      };
+
+    case 'SET_PROCESS_TYPE':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+          const defaultParams = getDefaultProcessParams(action.payload.processType);
+          return {
+            ...layer,
+            process: {
+              type: action.payload.processType,
+              params: defaultParams,
+            } as any,
+          };
+        }),
+      } as DocumentState;
+
+    case 'SET_PROCESS_PARAM':
+      return {
+        ...state,
+        layers: state.layers.map(layer => {
+          if (layer.id !== action.payload.layerId) return layer;
+          return {
+            ...layer,
+            process: {
+              ...layer.process,
+              params: {
+                ...layer.process.params,
+                [action.payload.param]: action.payload.value,
+              },
+            } as ProcessNode,
+          };
+        }),
+      };
+
+    case 'LOAD_DOCUMENT':
+      return action.payload;
+
+    default:
+      return state;
+  }
+}
+
+export function serializeDocument(state: DocumentState): string {
+  return JSON.stringify(state, null, 2);
+}
+
+export function parseDocument(jsonText: string): DocumentState {
+  const parsed = JSON.parse(jsonText);
+
+  // Basic validation
+  if (parsed.version !== 1) {
+    throw new Error('Unsupported document version');
+  }
+
+  if (typeof parsed.inputSvgText !== 'string' && parsed.inputSvgText !== null) {
+    throw new Error('Invalid inputSvgText');
+  }
+
+  if (typeof parsed.strippedSvgText !== 'string' && parsed.strippedSvgText !== null) {
+    throw new Error('Invalid strippedSvgText');
+  }
+
+  if (!Array.isArray(parsed.layers)) {
+    throw new Error('Invalid layers');
+  }
+
+  return parsed as DocumentState;
+}
