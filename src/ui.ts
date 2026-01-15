@@ -1006,7 +1006,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   const typeSelect = document.createElement('select');
   typeSelect.className = 'tree-select';
-  const processTypes = ['none', 'fillSolid', 'stroke', 'fillGradient', 'fillFromImage', 'fillFromPalette'];
+  const processTypes = ['none', 'fillSolid', 'stroke', 'fillGradient', 'fillFromImage', 'fillFromPalette', 'fillVariations'];
   processTypes.forEach(type => {
     const option = document.createElement('option');
     option.value = type;
@@ -1237,6 +1237,95 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     imageRow.appendChild(dropZone);
     imageRow.appendChild(fileInput);
     content.appendChild(imageRow);
+  } else if (layer.process.type === 'fillVariations') {
+    // Seed input
+    const seedRow = document.createElement('div');
+    seedRow.className = 'parameter-row';
+
+    const seedLabel = document.createElement('label');
+    seedLabel.textContent = 'Seed:';
+    seedLabel.className = 'tree-label';
+    seedRow.appendChild(seedLabel);
+
+    const params = layer.process.params as { seed: number; c1: string; c2: string; c3: string | null; c4: string | null };
+    const seedInput = document.createElement('input');
+    seedInput.type = 'number';
+    seedInput.value = params.seed.toString();
+    seedInput.className = 'tree-input';
+    seedInput.addEventListener('change', (e) => {
+      const value = parseInt((e.target as HTMLInputElement).value);
+      if (!isNaN(value)) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'seed', value }
+        });
+      }
+    });
+    seedRow.appendChild(seedInput);
+    content.appendChild(seedRow);
+
+    // Color inputs (c1, c2 required, c3, c4 optional)
+    const colors = ['c1', 'c2', 'c3', 'c4'] as const;
+    colors.forEach((colorKey, index) => {
+      const colorRow = document.createElement('div');
+      colorRow.className = 'parameter-row';
+
+      const colorLabel = document.createElement('label');
+      colorLabel.textContent = `${colorKey.toUpperCase()}:`;
+      colorLabel.className = 'tree-label';
+      colorRow.appendChild(colorLabel);
+
+      const currentColor = params[colorKey];
+
+      if (currentColor) {
+        // Color picker
+        const colorInput = document.createElement('input');
+        colorInput.type = 'color';
+        colorInput.value = currentColor;
+        colorInput.className = 'tree-input color-input';
+        colorInput.addEventListener('input', (e) => {
+          const newColor = (e.target as HTMLInputElement).value;
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: colorKey, value: newColor }
+          });
+        });
+        colorRow.appendChild(colorInput);
+
+        // Unset button (except for c1, c2 which are required)
+        if (index >= 2) {
+          const unsetBtn = document.createElement('button');
+          unsetBtn.textContent = '×';
+          unsetBtn.className = 'tree-button';
+          unsetBtn.style.marginLeft = '4px';
+          unsetBtn.title = 'Unset this color';
+          unsetBtn.addEventListener('click', () => {
+            dispatch({
+              type: 'SET_PROCESS_PARAM',
+              payload: { layerId: layer.id, param: colorKey, value: null }
+            });
+          });
+          colorRow.appendChild(unsetBtn);
+        }
+      } else {
+        // Add button for unset optional colors
+        if (index >= 2) {
+          const addBtn = document.createElement('button');
+          addBtn.textContent = '+';
+          addBtn.className = 'tree-button';
+          addBtn.title = 'Add this color';
+          addBtn.addEventListener('click', () => {
+            dispatch({
+              type: 'SET_PROCESS_PARAM',
+              payload: { layerId: layer.id, param: colorKey, value: '#ffffff' }
+            });
+          });
+          colorRow.appendChild(addBtn);
+        }
+      }
+
+      content.appendChild(colorRow);
+    });
   } else {
     // Placeholder parameter controls for other processes
     const paramsDiv = document.createElement('div');

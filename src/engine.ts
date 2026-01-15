@@ -3,6 +3,7 @@
 import type { DocumentState, ProcessNode } from './state.ts';
 import { applySelectionNodes } from './selection';
 import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage } from './imageSampling';
+import { parseHexColor, sampleGradientAt, hashToUnitFloat } from './color';
 
 const SHAPE_ELEMENTS = ['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line'];
 
@@ -279,6 +280,48 @@ function applyProcessToShapes(
         // Return true to indicate processing was deferred
         return true;
       }
+      break;
+
+    case 'fillVariations':
+      // Collect defined colors
+      const definedColors: import('./color').ColorRGB[] = [];
+      const colorKeys = ['c1', 'c2', 'c3', 'c4'] as const;
+      for (const key of colorKeys) {
+        const colorStr = (process.params as any)[key] as string | null;
+        if (colorStr && typeof colorStr === 'string') {
+          const parsed = parseHexColor(colorStr);
+          if (parsed) {
+            definedColors.push(parsed);
+          }
+        }
+      }
+
+      // Need at least 2 colors
+      if (definedColors.length < 2) {
+        console.log('fillVariations: need at least 2 defined colors, got', definedColors.length);
+        break;
+      }
+
+      const params = process.params as { seed: number; c1: string; c2: string; c3: string | null; c4: string | null };
+      console.log('fillVariations: applying with', definedColors.length, 'colors, seed:', params.seed);
+
+      shapes.forEach((shape, index) => {
+        // Get shape ID for deterministic sampling
+        // Use multiple attributes to create more diverse identifiers
+        const shapeId = shape.getAttribute('data-shape-id') ||
+                        shape.getAttribute('id') ||
+                        `${shape.tagName}-${index}-${shape.getAttribute('cx') || ''}-${shape.getAttribute('cy') || ''}-${shape.getAttribute('x') || ''}-${shape.getAttribute('y') || ''}`;
+
+        // Generate deterministic t value with more entropy
+        const hashStr = `${params.seed}:${shapeId}:${index}`;
+        const t = hashToUnitFloat(hashStr);
+
+        // Sample gradient color
+        const color = sampleGradientAt(t, definedColors);
+
+        // Set fill
+        shape.setAttribute('fill', color);
+      });
       break;
 
     default:

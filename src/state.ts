@@ -34,7 +34,8 @@ export type ProcessNode =
   | { type: 'stroke'; params: { width: number; color: string } }
   | { type: 'fillGradient'; params: { angleDeg: number; stops: { t: number; color: string }[] } }
   | { type: 'fillFromImage'; params: { imageDataUrl: string | null } }
-  | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } };
+  | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } }
+  | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null } };
 
 export type Action =
   | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
@@ -85,6 +86,8 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
       return { imageDataUrl: null };
     case 'fillFromPalette':
       return { mode: 'random' as const, seed: Math.floor(Math.random() * 10000) };
+    case 'fillVariations':
+      return { seed: 1, c1: '#ff0000', c2: '#0000ff', c3: null, c4: null };
     default:
       return {};
   }
