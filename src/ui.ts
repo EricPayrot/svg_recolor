@@ -387,7 +387,8 @@ function renderSelectionsContainer(layer: Layer, state: DocumentState, dispatch:
     const selectionTypes = [
       { value: 'random', label: 'Random' },
       { value: 'box', label: 'Box' },
-      { value: 'polygon', label: 'Polygon' }
+      { value: 'polygon', label: 'Polygon' },
+      { value: 'sizePercentile', label: 'Size (percentile)' }
     ];
 
     selectionTypes.forEach(type => {
@@ -490,6 +491,9 @@ function renderSelectionNode(layerId: string, selection: SelectionNode, index: n
     case 'box':
       renderBoxSelectionParams(content as HTMLElement, layerId, index, selection, dispatch);
       break;
+    case 'sizePercentile':
+      renderSizePercentileSelectionParams(content as HTMLElement, layerId, index, selection, dispatch);
+      break;
     case 'polygon':
       // TODO: Phase 5 - polygon selection logic
       const placeholder = document.createElement('div');
@@ -591,6 +595,100 @@ function renderPreservePreviousParams(container: HTMLElement): void {
   description.className = 'selection-description';
   description.textContent = 'Excludes shapes that were modified by any previous enabled layer.';
   container.appendChild(description);
+}
+
+function renderSizePercentileSelectionParams(
+  container: HTMLElement,
+  layerId: string,
+  selectionIndex: number,
+  selection: SelectionNode & { type: 'sizePercentile' },
+  dispatch: (action: Action) => void
+): void {
+  // Lower percentile parameter row
+  const lowerRow = document.createElement('div');
+  lowerRow.className = 'parameter-row';
+
+  const lowerLabel = document.createElement('label');
+  lowerLabel.textContent = 'Lower Pct:';
+  lowerLabel.className = 'tree-label';
+  lowerRow.appendChild(lowerLabel);
+
+  const lowerInput = document.createElement('input');
+  lowerInput.type = 'number';
+  lowerInput.min = '0';
+  lowerInput.max = '100';
+  lowerInput.step = '1';
+  lowerInput.value = selection.params.lowerPct.toString();
+  lowerInput.className = 'tree-input';
+  lowerInput.addEventListener('change', (e) => {
+    const value = parseFloat((e.target as HTMLInputElement).value);
+    if (!isNaN(value) && value >= 0 && value <= 100) {
+      dispatch({
+        type: 'SET_SELECTION_PARAM',
+        payload: { layerId, selectionIndex, param: 'lowerPct', value }
+      });
+    }
+  });
+
+  lowerInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value >= 0 && value <= 100) {
+        dispatch({
+          type: 'SET_SELECTION_PARAM',
+          payload: { layerId, selectionIndex, param: 'lowerPct', value }
+        });
+      }
+    }
+  });
+  lowerRow.appendChild(lowerInput);
+  container.appendChild(lowerRow);
+
+  // Upper percentile parameter row
+  const upperRow = document.createElement('div');
+  upperRow.className = 'parameter-row';
+
+  const upperLabel = document.createElement('label');
+  upperLabel.textContent = 'Upper Pct:';
+  upperLabel.className = 'tree-label';
+  upperRow.appendChild(upperLabel);
+
+  const upperInput = document.createElement('input');
+  upperInput.type = 'number';
+  upperInput.min = '0';
+  upperInput.max = '100';
+  upperInput.step = '1';
+  upperInput.value = selection.params.upperPct.toString();
+  upperInput.className = 'tree-input';
+  upperInput.addEventListener('change', (e) => {
+    const value = parseFloat((e.target as HTMLInputElement).value);
+    if (!isNaN(value) && value >= 0 && value <= 100) {
+      dispatch({
+        type: 'SET_SELECTION_PARAM',
+        payload: { layerId, selectionIndex, param: 'upperPct', value }
+      });
+    }
+  });
+
+  upperInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value >= 0 && value <= 100) {
+        dispatch({
+          type: 'SET_SELECTION_PARAM',
+          payload: { layerId, selectionIndex, param: 'upperPct', value }
+        });
+      }
+    }
+  });
+  upperRow.appendChild(upperInput);
+  container.appendChild(upperRow);
+
+  // Hint text
+  const hint = document.createElement('div');
+  hint.className = 'selection-description';
+  hint.textContent = '0–10 selects smallest 10%, 90–100 selects largest 10%';
+  container.appendChild(hint);
 }
 
 // Phase 5: Viewer overlay for interactive tools

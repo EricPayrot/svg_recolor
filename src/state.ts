@@ -26,7 +26,8 @@ export type SelectionNode =
   | { type: 'random'; enabled: boolean; params: { percent: number; seed: number } }
   | { type: 'box'; enabled: boolean; params: { rect: null | { x: number; y: number; w: number; h: number } } }
   | { type: 'polygon'; enabled: boolean; params: { points: { x: number; y: number }[] } }
-  | { type: 'preservePrevious'; enabled: boolean; params: {} };
+  | { type: 'preservePrevious'; enabled: boolean; params: {} }
+  | { type: 'sizePercentile'; enabled: boolean; params: { lowerPct: number; upperPct: number } };
 
 export type ProcessNode =
   | { type: 'none'; params: {} }
@@ -67,6 +68,8 @@ function getDefaultSelectionParams(type: SelectionNode['type']): SelectionNode['
       return { points: [] };
     case 'preservePrevious':
       return {};
+    case 'sizePercentile':
+      return { lowerPct: 0, upperPct: 100 };
     default:
       return {};
   }
@@ -109,8 +112,12 @@ export function createDefaultState(): DocumentState {
         enabled: true,
         selections: [{
           type: 'random',
-          enabled: true,
+          enabled: false,
           params: { percent: 10, seed: 12345 }
+        }, {
+          type: 'sizePercentile',
+          enabled: true,
+          params: { lowerPct: 0, upperPct: 10 }
         }],
         process: {
           type: 'fillSolid',

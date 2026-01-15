@@ -3,6 +3,61 @@
 import type { SelectionNode } from './state';
 import { computeShapeCenters } from './geometry';
 
+// Compute bounding box areas for all shapes (using same approach as centers)
+function computeShapeAreas(shapes: SVGGraphicsElement[]): number[] {
+  const areas: number[] = [];
+
+  // Get the bbox container (reuse from geometry.ts if possible)
+  let bboxContainer = document.querySelector('#bbox-container') as HTMLElement;
+  if (!bboxContainer) {
+    bboxContainer = document.createElement('div');
+    bboxContainer.id = 'bbox-container';
+    bboxContainer.style.cssText = `
+      position: absolute;
+      left: -10000px;
+      top: -10000px;
+      width: 0;
+      height: 0;
+      overflow: hidden;
+      pointer-events: none;
+    `;
+    document.body.appendChild(bboxContainer);
+  }
+
+  for (const shape of shapes) {
+    // Temporarily attach shape to DOM for bbox computation
+    const originalParent = shape.parentNode;
+
+    // Create a temporary SVG with the same viewBox as the original
+    const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const originalSvg = shape.ownerSVGElement;
+    if (originalSvg) {
+      const viewBox = originalSvg.getAttribute('viewBox');
+      if (viewBox) {
+        tempSvg.setAttribute('viewBox', viewBox);
+      }
+    }
+
+    bboxContainer.appendChild(tempSvg);
+    tempSvg.appendChild(shape);
+
+    const bbox = shape.getBBox();
+    const area = bbox.width * bbox.height;
+    areas.push(area);
+
+    // Restore original parent
+    if (originalParent) {
+      originalParent.appendChild(shape);
+    } else {
+      tempSvg.removeChild(shape);
+    }
+
+    bboxContainer.removeChild(tempSvg);
+  }
+
+  return areas;
+}
+
 // Apply selection nodes to create a selection mask
 // Returns a boolean array where true means the shape at that index is selected
 export function applySelectionNodes(
@@ -14,6 +69,9 @@ export function applySelectionNodes(
   // Pre-compute shape centers for box selection (Phase 5)
   const shapeCenters = computeShapeCenters(shapes);
 
+  // Pre-compute bbox areas for size percentile selection
+  const shapeAreas = computeShapeAreas(shapes);
+
   // Start with all shapes selected (default selection)
   const mask = new Array(shapes.length).fill(true);
 
@@ -21,7 +79,7 @@ export function applySelectionNodes(
   for (const selection of selectionNodes) {
     if (!selection.enabled) continue;
 
-    const nodeMask = getSelectionMaskForNode(shapes, shapeIds, previousTouchedMask, selection, shapeCenters);
+    const nodeMask = getSelectionMaskForNode(shapes, shapeIds, previousTouchedMask, selection, shapeCenters, shapeAreas);
 
     // AND with current mask
     for (let i = 0; i < mask.length; i++) {
@@ -35,10 +93,11 @@ export function applySelectionNodes(
 // Get selection mask for a single selection node
 function getSelectionMaskForNode(
   shapes: SVGGraphicsElement[],
-  _shapeIds: string[],
+  shapeIds: string[],
   previousTouchedMask: boolean[],
   selection: SelectionNode,
-  shapeCenters: { x: number; y: number }[]
+  shapeCenters: { x: number; y: number }[],
+  shapeAreas: number[]
 ): boolean[] {
   const mask = new Array(shapes.length).fill(false);
 
@@ -123,6 +182,61 @@ function getSelectionMaskForNode(
         console.log('Box selection: no rectangle defined, selecting nothing');
       }
       // If rect is null, select nothing (all false)
+      break;
+
+    case 'sizePercentile':
+      // Size percentile selection - select shapes by bounding box area percentiles
+      const N = shapes.length;
+      if (N === 0) break;
+
+      // Normalize percentiles (handle lower > upper by swapping)
+      const lowerPct = Math.min(selection.params.lowerPct, selection.params.upperPct);
+      const upperPct = Math.max(selection.params.lowerPct, selection.params.upperPct);
+
+      // Clamp to [0, 100]
+      const lo = Math.max(0, Math.min(100, lowerPct)) / 100;
+      const hi = Math.max(0, Math.min(100, upperPct)) / 100;
+
+      // Compute inclusive index range
+      const start = Math.floor(lo * N);
+      const endExclusive = Math.ceil(hi * N);
+
+      if (endExclusive <= start) {
+        // Invalid range - select nothing
+        break;
+      }
+
+      // Create array of indices sorted by area ascending, then shapeId ascending
+      const indices = Array.from({ length: N }, (_, i) => i);
+      indices.sort((a, b) => {
+        const areaA = shapeAreas[a];
+        const areaB = shapeAreas[b];
+        if (areaA !== areaB) {
+          return areaA - areaB; // Ascending area
+        }
+        // Tie break by shapeId for deterministic results
+        return shapeIds[a].localeCompare(shapeIds[b]);
+      });
+
+      // Mark selected ranks
+      for (let rank = start; rank < endExclusive && rank < N; rank++) {
+        const shapeIndex = indices[rank];
+        mask[shapeIndex] = true;
+      }
+
+      // Debug logging
+      const selectedAreas = [];
+      for (let rank = start; rank < endExclusive && rank < N; rank++) {
+        const shapeIndex = indices[rank];
+        selectedAreas.push(shapeAreas[shapeIndex]);
+      }
+
+      console.log(`Size percentile selection: ${lowerPct}%-${upperPct}%`);
+      console.log(`Total shapes: ${N}, selecting indices [${start}, ${endExclusive})`);
+      console.log(`Selected ${selectedAreas.length} shapes with areas:`, selectedAreas.slice(0, 10));
+      console.log(`All areas (first 20):`, shapeAreas.slice(0, 20));
+      console.log(`Sorted indices (first 20):`, indices.slice(0, 20));
+
       break;
 
     case 'polygon':
