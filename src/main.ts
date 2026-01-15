@@ -49,7 +49,7 @@ function updateProcessing(): void {
 // Render function
 function render(): void {
   renderControlPanel(state, dispatch, stats, processedSvgText, processingStats);
-  renderSvgViewer(processedSvgText);
+  renderSvgViewer(processedSvgText, dispatch);
 }
 
 // Initialize app

@@ -144,6 +144,12 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
       }
 
       newExpandedKeys[action.payload] = isExpanding;
+
+      // If expanding a main layer, also expand its subsections
+      if (isExpanding && action.payload.startsWith('layer:') && action.payload.split(':').length === 2) {
+        newExpandedKeys[action.payload + ':selections'] = true;
+        newExpandedKeys[action.payload + ':process'] = true;
+      }
       return {
         ...state,
         ui: {
@@ -173,16 +179,33 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
     case 'ADD_LAYER':
       const newLayerId = `layer-${Date.now()}`;
+      // Generate random values for the new layer
+      const randomColor = '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0');
+      const randomSeed = Math.floor(Math.random() * 10000);
+
       const newLayer: Layer = {
         id: newLayerId,
         name: `Layer ${state.layers.length + 1}`,
         enabled: true,
-        selections: [],
-        process: { type: 'none', params: {} },
+        selections: [{
+          type: 'random',
+          enabled: true,
+          params: { percent: 10, seed: randomSeed }
+        }],
+        process: { type: 'fillSolid', params: { color: randomColor } },
       };
       return {
         ...state,
-        layers: [...state.layers, newLayer],
+        layers: [newLayer, ...state.layers],
+        ui: {
+          ...state.ui,
+          expandedKeys: {
+            ...state.ui.expandedKeys,
+            [`layer:${newLayerId}`]: true,
+            [`layer:${newLayerId}:selections`]: true,
+            [`layer:${newLayerId}:process`]: true,
+          },
+        },
       } as DocumentState;
 
     case 'DELETE_LAYER':

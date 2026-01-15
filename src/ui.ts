@@ -74,7 +74,7 @@ export function renderControlPanel(
   }
 }
 
-export function renderSvgViewer(processedSvgText: string | null): void {
+export function renderSvgViewer(processedSvgText: string | null, dispatch: (action: Action) => void): void {
   const svgContainer = document.getElementById('svg-container');
   if (!svgContainer) {
     console.error('SVG container element not found');
@@ -85,6 +85,9 @@ export function renderSvgViewer(processedSvgText: string | null): void {
     if (processedSvgText) {
       // Inject processed SVG markup directly into DOM
       svgContainer.innerHTML = processedSvgText;
+
+      // Add overlay for interactive tools (Phase 5)
+      addViewerOverlay(svgContainer, dispatch);
 
       // SVG styles are handled by CSS
     } else {
@@ -343,17 +346,38 @@ function renderSelectionsContainer(layer: Layer, state: DocumentState, dispatch:
   const header = node.querySelector('.tree-node-header')!;
   header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: `layer:${layer.id}:selections` }));
 
-  // Add selection button
+  // Add selection dropdown
+  const addContainer = document.createElement('div');
+  addContainer.className = 'selection-add-container';
+
+  const typeSelect = document.createElement('select');
+  typeSelect.className = 'tree-select selection-type-select';
+  const selectionTypes = [
+    { value: 'random', label: 'Random' },
+    { value: 'box', label: 'Box' },
+    { value: 'polygon', label: 'Polygon' }
+  ];
+  selectionTypes.forEach(type => {
+    const option = document.createElement('option');
+    option.value = type.value;
+    option.textContent = type.label;
+    typeSelect.appendChild(option);
+  });
+  typeSelect.addEventListener('click', (e) => e.stopPropagation());
+  typeSelect.addEventListener('change', (e) => e.stopPropagation());
+
   const addBtn = document.createElement('button');
   addBtn.textContent = '+';
   addBtn.className = 'tree-add-btn';
   addBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    // Show selection type dropdown
-    const type = 'random'; // Default for now
-    dispatch({ type: 'ADD_SELECTION', payload: { layerId: layer.id, selectionType: type } });
+    const selectedType = typeSelect.value as SelectionNode['type'];
+    dispatch({ type: 'ADD_SELECTION', payload: { layerId: layer.id, selectionType: selectedType } });
   });
-  header.appendChild(addBtn);
+
+  addContainer.appendChild(typeSelect);
+  addContainer.appendChild(addBtn);
+  header.appendChild(addContainer);
 
   const content = node.querySelector('.tree-node-content')!;
 
@@ -409,11 +433,13 @@ function renderSelectionNode(layerId: string, selection: SelectionNode, index: n
       renderPreservePreviousParams(content as HTMLElement);
       break;
     case 'box':
+      renderBoxSelectionParams(content as HTMLElement, layerId, index, selection, dispatch);
+      break;
     case 'polygon':
-      // TODO: Phase 5 - interactive selection UI
+      // TODO: Phase 5 - polygon selection logic
       const placeholder = document.createElement('div');
       placeholder.className = 'selection-params';
-      placeholder.textContent = `${selection.type} selection (not implemented in Phase 4)`;
+      placeholder.textContent = `${selection.type} selection (not implemented in Phase 5)`;
       content.appendChild(placeholder);
       break;
   }
@@ -512,6 +538,391 @@ function renderPreservePreviousParams(container: HTMLElement): void {
   container.appendChild(description);
 }
 
+// Phase 5: Viewer overlay for interactive tools
+let activeBoxTarget: { layerId: string; selectionIndex: number } | null = null;
+let isDragging = false;
+let dragStartSvgPoint: { x: number; y: number } | null = null;
+let dragCurrentSvgPoint: { x: number; y: number } | null = null;
+
+// Track active box tool buttons for direct updates
+let activeBoxButtons: Map<string, HTMLButtonElement> = new Map();
+
+function updateBoxToolButtons(): void {
+  activeBoxButtons.forEach((button, key) => {
+    const [layerId, selectionIndexStr] = key.split(':');
+    const selectionIndex = parseInt(selectionIndexStr);
+
+    const isActive = activeBoxTarget &&
+      activeBoxTarget.layerId === layerId &&
+      activeBoxTarget.selectionIndex === selectionIndex;
+
+    if (isActive) {
+      button.textContent = 'Drawing...';
+      button.style.backgroundColor = '#007bff';
+      button.style.color = 'white';
+    } else {
+      button.textContent = 'Draw Box';
+      button.style.backgroundColor = '';
+      button.style.color = '';
+    }
+  });
+}
+
+function addViewerOverlay(container: HTMLElement, dispatch: (action: Action) => void): void {
+  const svgElement = container.querySelector('svg');
+  if (!svgElement) {
+    console.log('No SVG element found in container');
+    return;
+  }
+
+      console.log('SVG element found:', svgElement, 'is in DOM:', document.contains(svgElement));
+  const viewBox = svgElement.getAttribute('viewBox');
+  console.log('SVG viewBox:', viewBox);
+  console.log('SVG dimensions:', svgElement.clientWidth, 'x', svgElement.clientHeight);
+  console.log('SVG getBBox:', svgElement.getBBox());
+  const ctm = svgElement.getScreenCTM();
+  console.log('SVG getScreenCTM:', ctm);
+  if (ctm) {
+    console.log('CTM matrix:', ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f);
+    console.log('CTM translation (e,f):', ctm.e, ctm.f);
+    console.log('CTM scale (a,d):', ctm.a, ctm.d);
+    // Check if Y is flipped (d < 0 means Y increases upward)
+    console.log('Y axis direction:', ctm.d >= 0 ? 'increases downward (normal)' : 'increases upward (flipped)');
+  }
+
+  // Check SVG positioning
+  const svgRect = svgElement.getBoundingClientRect();
+  console.log('SVG screen position:', 'left=', svgRect.left, 'top=', svgRect.top, 'width=', svgRect.width, 'height=', svgRect.height);
+
+  // Create overlay DIV for drawing tools (not SVG, to avoid coordinate issues)
+  const overlayDiv = document.createElement('div');
+  overlayDiv.classList.add('viewer-overlay');
+  overlayDiv.style.cssText = `
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 10;
+    background: transparent;
+  `;
+
+  console.log('Created overlay div:', overlayDiv);
+  console.log('Container dimensions:', container.clientWidth, 'x', container.clientHeight);
+  console.log('Overlay initial pointer-events:', overlayDiv.style.pointerEvents);
+
+  // Add rectangle for drawing feedback (using DIV instead of SVG)
+  const drawRect = document.createElement('div');
+  drawRect.style.cssText = `
+    position: absolute;
+    border: 2px dashed #007bff;
+    background: transparent;
+    display: none;
+    pointer-events: none;
+  `;
+  overlayDiv.appendChild(drawRect);
+
+  container.style.position = 'relative';
+  container.appendChild(overlayDiv);
+
+  // Event listeners for box drawing - use document-level events for reliability
+  const handlePointerDown = (e: PointerEvent) => {
+    console.log('Document pointer down event received, activeBoxTarget:', activeBoxTarget);
+    if (!activeBoxTarget) return;
+
+    console.log('Pointer down - starting box draw at screen:', e.clientX, e.clientY);
+    e.preventDefault();
+    isDragging = true;
+
+    console.log('Pointer down - screen coords:', e.clientX, e.clientY);
+    const svgPoint = screenToSvgPoint(svgElement, e.clientX, e.clientY);
+    console.log('Pointer down - SVG point:', svgPoint);
+    console.log('SVG viewBox for reference:', svgElement.getAttribute('viewBox'));
+    dragStartSvgPoint = { ...svgPoint }; // Clone to avoid reference issues
+    dragCurrentSvgPoint = { ...svgPoint }; // Clone to avoid reference issues
+
+    updateDrawRect(drawRect, container);
+  };
+
+  const handlePointerMove = (e: PointerEvent) => {
+    if (!isDragging || !activeBoxTarget) return;
+
+    console.log('Document pointer move - screen:', e.clientX, e.clientY);
+    e.preventDefault();
+
+    const svgPoint = screenToSvgPoint(svgElement, e.clientX, e.clientY);
+    console.log('Pointer move - SVG point:', svgPoint);
+    dragCurrentSvgPoint = { ...svgPoint }; // Clone to avoid reference issues
+
+    updateDrawRect(drawRect, container);
+  };
+
+  const handlePointerUp = (e: PointerEvent) => {
+    if (!isDragging || !activeBoxTarget) return;
+
+    console.log('Document pointer up - finishing box draw');
+    e.preventDefault();
+    isDragging = false;
+
+    // Capture the final drag points locally to avoid any global variable issues
+    const finalStartPoint = dragStartSvgPoint ? { ...dragStartSvgPoint } : null;
+    const finalCurrentPoint = dragCurrentSvgPoint ? { ...dragCurrentSvgPoint } : null;
+
+    if (finalStartPoint && finalCurrentPoint) {
+      // Create normalized rectangle - commented out duplicate
+      // const rect = {
+      //   x: Math.min(dragStartSvgPoint.x, dragCurrentSvgPoint.x),
+      //   y: Math.min(dragStartSvgPoint.y, dragCurrentSvgPoint.y),
+      //   w: Math.abs(dragCurrentSvgPoint.x - dragStartSvgPoint.x),
+      //   h: Math.abs(dragCurrentSvgPoint.y - dragStartSvgPoint.y)
+      // };
+
+      console.log('About to calculate rectangle with local points:');
+      console.log('start:', finalStartPoint);
+      console.log('current:', finalCurrentPoint);
+
+      // Check drag direction
+      const yDiff = finalCurrentPoint!.y - finalStartPoint!.y;
+      console.log('Drag direction - Y difference:', yDiff, yDiff > 0 ? '(dragged down)' : '(dragged up)');
+
+      // Create normalized rectangle
+      const rect = {
+        x: Math.min(finalStartPoint!.x, finalCurrentPoint!.x),
+        y: Math.min(finalStartPoint!.y, finalCurrentPoint!.y),
+        w: Math.abs(finalCurrentPoint!.x - finalStartPoint!.x),
+        h: Math.abs(finalCurrentPoint!.y - finalStartPoint!.y)
+      };
+
+      console.log('Created rectangle:', rect);
+      console.log('Rectangle bounds: left=', rect.x, 'right=', rect.x + rect.w, 'top=', rect.y, 'bottom=', rect.y + rect.h);
+
+      // Only save if rectangle has meaningful size (> 1e-6)
+      console.log('Rectangle size check: w > 1e-6:', rect.w > 1e-6, 'h > 1e-6:', rect.h > 1e-6, 'activeBoxTarget exists:', !!activeBoxTarget);
+      if (rect.w > 1e-6 && rect.h > 1e-6 && activeBoxTarget) {
+        console.log('Saving rectangle to', activeBoxTarget, 'rect:', rect);
+
+        // Create a copy of the rectangle to ensure it's serializable
+        const rectToSave = {
+          x: Number(rect.x),
+          y: Number(rect.y),
+          w: Number(rect.w),
+          h: Number(rect.h)
+        };
+
+        console.log('Dispatching SET_SELECTION_PARAM with rect:', rectToSave);
+
+        try {
+          // Dispatch action to save rectangle
+          dispatch({
+            type: 'SET_SELECTION_PARAM',
+            payload: {
+              layerId: activeBoxTarget.layerId,
+              selectionIndex: activeBoxTarget.selectionIndex,
+              param: 'rect',
+              value: rectToSave
+            }
+          });
+          console.log('SET_SELECTION_PARAM dispatched successfully for rect:', rectToSave);
+        } catch (error) {
+          console.error('Error dispatching SET_SELECTION_PARAM:', error);
+        }
+      } else {
+        console.log('Rectangle too small or no active target, not saving. rect:', rect, 'activeBoxTarget:', activeBoxTarget);
+      }
+    }
+
+    // Hide drawing rect and reset
+    drawRect.style.display = 'none';
+    dragStartSvgPoint = null;
+    dragCurrentSvgPoint = null;
+
+    // Auto-deactivate tool after drawing
+    activeBoxTarget = null;
+    overlayDiv.style.pointerEvents = 'none';
+    svgElement.style.pointerEvents = ''; // Re-enable SVG pointer events
+    document.removeEventListener('pointermove', handlePointerMove);
+    document.removeEventListener('pointerup', handlePointerUp);
+    updateBoxToolButtons();
+    console.log('Box tool deactivated');
+  };
+
+  // Attach event listeners to overlay for initial capture, then move to document
+  overlayDiv.addEventListener('pointerdown', (e) => {
+    if (!activeBoxTarget) return;
+    e.preventDefault();
+
+    // Start listening on document for the drag
+    document.addEventListener('pointermove', handlePointerMove);
+    document.addEventListener('pointerup', handlePointerUp);
+
+    handlePointerDown(e);
+  });
+}
+
+function updateDrawRect(rectElement: HTMLElement, container: HTMLElement): void {
+  if (!dragStartSvgPoint || !dragCurrentSvgPoint) return;
+
+  // Convert SVG coordinates back to screen coordinates for the DIV overlay
+  const svgElement = container.querySelector('svg') as SVGSVGElement;
+  if (!svgElement) return;
+
+  const startScreen = svgToScreenPoint(svgElement, dragStartSvgPoint);
+  const currentScreen = svgToScreenPoint(svgElement, dragCurrentSvgPoint);
+
+  const x = Math.min(startScreen.x, currentScreen.x);
+  const y = Math.min(startScreen.y, currentScreen.y);
+  const w = Math.abs(currentScreen.x - startScreen.x);
+  const h = Math.abs(currentScreen.y - startScreen.y);
+
+  rectElement.style.left = x + 'px';
+  rectElement.style.top = y + 'px';
+  rectElement.style.width = w + 'px';
+  rectElement.style.height = h + 'px';
+  rectElement.style.display = 'block';
+}
+
+function svgToScreenPoint(svgElement: SVGSVGElement, svgPoint: { x: number; y: number }): { x: number; y: number } {
+  const pt = svgElement.createSVGPoint();
+  pt.x = svgPoint.x;
+  pt.y = svgPoint.y;
+  const ctm = svgElement.getScreenCTM();
+  if (!ctm) return { x: 0, y: 0 };
+
+  const screenPoint = pt.matrixTransform(ctm);
+
+  // Get the SVG container position for correct relative positioning
+  const svgContainer = document.querySelector('#svg-container') as HTMLElement;
+  if (svgContainer) {
+    const containerRect = svgContainer.getBoundingClientRect();
+    const relativePoint = {
+      x: screenPoint.x - containerRect.left,
+      y: screenPoint.y - containerRect.top
+    };
+    console.log('svgToScreenPoint: SVG(', svgPoint.x.toFixed(2), ',', svgPoint.y.toFixed(2), ') -> screen(', screenPoint.x.toFixed(2), ',', screenPoint.y.toFixed(2), ') -> relative(', relativePoint.x.toFixed(2), ',', relativePoint.y.toFixed(2), ')');
+    return relativePoint;
+  }
+
+  // Fallback
+  const overlay = document.querySelector('.viewer-overlay') as HTMLElement;
+  if (overlay) {
+    const overlayRect = overlay.getBoundingClientRect();
+    return {
+      x: screenPoint.x - overlayRect.left,
+      y: screenPoint.y - overlayRect.top
+    };
+  }
+
+  return { x: screenPoint.x, y: screenPoint.y };
+}
+
+function screenToSvgPoint(svgElement: SVGSVGElement, clientX: number, clientY: number): { x: number; y: number } {
+  const pt = svgElement.createSVGPoint();
+  pt.x = clientX;
+  pt.y = clientY;
+  const ctm = svgElement.getScreenCTM();
+
+  if (!ctm) return { x: 0, y: 0 };
+
+  const svgPoint = pt.matrixTransform(ctm.inverse());
+
+  // Check if Y needs to be flipped based on CTM
+  let finalY = svgPoint.y;
+  if (ctm.d < 0) {
+    // Y increases upward in SVG coordinates, flip it
+    const viewBox = svgElement.viewBox.baseVal;
+    if (viewBox.height > 0) {
+      finalY = viewBox.height - svgPoint.y;
+      console.log('Y flipped from', svgPoint.y, 'to', finalY, '(viewBox height:', viewBox.height, ')');
+    }
+  }
+
+  return { x: svgPoint.x, y: finalY };
+}
+
+function renderBoxSelectionParams(
+  container: HTMLElement,
+  layerId: string,
+  selectionIndex: number,
+  selection: SelectionNode & { type: 'box' },
+  _dispatch: (action: Action) => void
+): void {
+  const buttonKey = `${layerId}:${selectionIndex}`;
+
+  // Activate box tool button
+  const activateBtn = document.createElement('button');
+  activateBtn.textContent = activeBoxTarget &&
+    activeBoxTarget.layerId === layerId &&
+    activeBoxTarget.selectionIndex === selectionIndex
+    ? 'Drawing...' : 'Draw Box';
+  activateBtn.className = 'tree-button';
+  activateBtn.style.marginBottom = '8px';
+
+  // Visual feedback for active tool
+  const isActive = activeBoxTarget &&
+    activeBoxTarget.layerId === layerId &&
+    activeBoxTarget.selectionIndex === selectionIndex;
+  if (isActive) {
+    activateBtn.style.backgroundColor = '#007bff';
+    activateBtn.style.color = 'white';
+  }
+
+  // Register button for direct updates
+  activeBoxButtons.set(buttonKey, activateBtn);
+
+  activateBtn.addEventListener('click', () => {
+    if (isActive) {
+      // Deactivate tool
+      activeBoxTarget = null;
+      const overlay = document.querySelector('.viewer-overlay') as HTMLElement;
+      const svgElement = document.querySelector('#svg-container svg') as SVGSVGElement;
+      if (overlay) {
+        overlay.style.pointerEvents = 'none';
+        if (svgElement) {
+          svgElement.style.pointerEvents = ''; // Re-enable SVG pointer events
+        }
+        console.log('Box tool deactivated');
+      }
+      updateBoxToolButtons();
+    } else {
+      // Activate tool
+      activeBoxTarget = { layerId, selectionIndex };
+      const overlay = document.querySelector('.viewer-overlay') as HTMLElement;
+      const svgElement = document.querySelector('#svg-container svg') as SVGSVGElement;
+      if (overlay) {
+        overlay.style.pointerEvents = 'auto';
+        if (svgElement) {
+          svgElement.style.pointerEvents = 'none'; // Disable SVG pointer events
+        }
+        console.log('Box tool activated for', layerId, selectionIndex);
+        console.log('Overlay pointer-events set to:', overlay.style.pointerEvents);
+        console.log('SVG pointer-events set to:', svgElement?.style.pointerEvents);
+        updateBoxToolButtons();
+      } else {
+        console.warn('No overlay found - make sure SVG is loaded first');
+        alert('Please load an SVG file first before using the box tool.');
+      }
+    }
+  });
+  container.appendChild(activateBtn);
+
+  // Display current rect values
+  if (selection.params.rect) {
+    const rect = selection.params.rect;
+    console.log('Box selection params - displaying saved rectangle:', rect, 'selection:', selection);
+    const rectDisplay = document.createElement('div');
+    rectDisplay.className = 'selection-description';
+    rectDisplay.textContent = `Rectangle: x=${rect.x.toFixed(1)}, y=${rect.y.toFixed(1)}, w=${rect.w.toFixed(1)}, h=${rect.h.toFixed(1)}`;
+    container.appendChild(rectDisplay);
+  } else {
+    console.log('Box selection params - no rectangle defined for selection:', selection);
+    const noRectDisplay = document.createElement('div');
+    noRectDisplay.className = 'selection-description';
+    noRectDisplay.textContent = 'No rectangle defined (will select nothing)';
+    container.appendChild(noRectDisplay);
+  }
+}
+
 function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
   const node = createTreeNode('Process', `layer:${layer.id}:process`, 2, state.ui.expandedKeys[`layer:${layer.id}:process`]);
   const header = node.querySelector('.tree-node-header')!;
@@ -557,15 +968,24 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     colorLabel.className = 'tree-label';
     colorRow.appendChild(colorLabel);
 
+    // Color preview swatch
+    const colorSwatch = document.createElement('div');
+    colorSwatch.className = 'color-swatch';
+    colorSwatch.style.backgroundColor = layer.process.params.color;
+    colorRow.appendChild(colorSwatch);
+
     const colorInput = document.createElement('input');
     colorInput.type = 'color';
     colorInput.value = layer.process.params.color;
-    colorInput.className = 'tree-input';
+    colorInput.className = 'tree-input color-input';
     colorInput.addEventListener('input', (e) => {
+      const newColor = (e.target as HTMLInputElement).value;
       dispatch({
         type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'color', value: (e.target as HTMLInputElement).value }
+        payload: { layerId: layer.id, param: 'color', value: newColor }
       });
+      // Update swatch preview
+      colorSwatch.style.backgroundColor = newColor;
     });
     colorRow.appendChild(colorInput);
     content.appendChild(colorRow);
@@ -616,15 +1036,24 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     colorLabel.className = 'tree-label';
     colorRow.appendChild(colorLabel);
 
+    // Color preview swatch
+    const colorSwatch = document.createElement('div');
+    colorSwatch.className = 'color-swatch';
+    colorSwatch.style.backgroundColor = layer.process.params.color;
+    colorRow.appendChild(colorSwatch);
+
     const colorInput = document.createElement('input');
     colorInput.type = 'color';
     colorInput.value = layer.process.params.color;
-    colorInput.className = 'tree-input';
+    colorInput.className = 'tree-input color-input';
     colorInput.addEventListener('input', (e) => {
+      const newColor = (e.target as HTMLInputElement).value;
       dispatch({
         type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'color', value: (e.target as HTMLInputElement).value }
+        payload: { layerId: layer.id, param: 'color', value: newColor }
       });
+      // Update swatch preview
+      colorSwatch.style.backgroundColor = newColor;
     });
     colorRow.appendChild(colorInput);
     content.appendChild(colorRow);
@@ -647,18 +1076,24 @@ function createTreeNode(label: string, _key: string, depth: number, expanded: bo
   header.className = 'tree-node-header';
   header.style.paddingLeft = `${depth * 4}px`;
 
+  // Wrap caret and label together for proper alignment
+  const labelContainer = document.createElement('div');
+  labelContainer.className = 'tree-label-container';
+
   const caret = document.createElement('span');
   caret.className = 'tree-caret';
   caret.textContent = '▶';
   caret.style.transform = expanded ? 'rotate(90deg)' : 'rotate(0deg)';
-  header.appendChild(caret);
+  labelContainer.appendChild(caret);
 
   if (label) {
     const labelSpan = document.createElement('span');
     labelSpan.className = 'tree-label';
     labelSpan.textContent = label;
-    header.appendChild(labelSpan);
+    labelContainer.appendChild(labelSpan);
   }
+
+  header.appendChild(labelContainer);
 
   const content = document.createElement('div');
   content.className = 'tree-node-content';
