@@ -33,7 +33,7 @@ export type ProcessNode =
   | { type: 'fillSolid'; params: { color: string } }
   | { type: 'stroke'; params: { width: number; color: string } }
   | { type: 'fillGradient'; params: { angleDeg: number; stops: { t: number; color: string }[] } }
-  | { type: 'fillFromImage'; params: { imageDataUrl: string | null; fit: 'stretch' } }
+  | { type: 'fillFromImage'; params: { imageDataUrl: string | null } }
   | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } };
 
 export type Action =
@@ -82,7 +82,7 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
     case 'fillGradient':
       return { angleDeg: 0, stops: [{ t: 0, color: '#ffffff' }, { t: 1, color: '#000000' }] };
     case 'fillFromImage':
-      return { imageDataUrl: null, fit: 'stretch' };
+      return { imageDataUrl: null };
     case 'fillFromPalette':
       return { mode: 'random' as const, seed: Math.floor(Math.random() * 10000) };
     default:
@@ -104,8 +104,15 @@ export function createDefaultState(): DocumentState {
         id: 'layer-1',
         name: 'Layer 1',
         enabled: true,
-        selections: [],
-        process: { type: 'none', params: {} },
+        selections: [{
+          type: 'random',
+          enabled: true,
+          params: { percent: 10, seed: 12345 }
+        }],
+        process: {
+          type: 'fillSolid',
+          params: { color: '#ff6b35' }
+        },
       },
     ],
     ui: {
@@ -194,13 +201,21 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         }],
         process: { type: 'fillSolid', params: { color: randomColor } },
       };
+      // Collapse all existing layer keys when adding a new layer
+      const collapsedKeys = { ...state.ui.expandedKeys };
+      Object.keys(collapsedKeys).forEach(key => {
+        if (key.startsWith('layer:')) {
+          collapsedKeys[key] = false;
+        }
+      });
+
       return {
         ...state,
         layers: [newLayer, ...state.layers],
         ui: {
           ...state.ui,
           expandedKeys: {
-            ...state.ui.expandedKeys,
+            ...collapsedKeys,
             [`layer:${newLayerId}`]: true,
             [`layer:${newLayerId}:selections`]: true,
             [`layer:${newLayerId}:process`]: true,
@@ -267,6 +282,11 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
       };
 
     case 'ADD_SELECTION':
+      // Find the layer to get the current selection count
+      const targetLayer = state.layers.find(layer => layer.id === action.payload.layerId);
+      const newSelectionIndex = targetLayer ? targetLayer.selections.length : 0;
+      const newSelectionKey = `layer:${action.payload.layerId}:selection:${newSelectionIndex}`;
+
       return {
         ...state,
         layers: state.layers.map(layer => {
@@ -284,6 +304,13 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
             selections: [...layer.selections, newSelection],
           };
         }) as Layer[],
+        ui: {
+          ...state.ui,
+          expandedKeys: {
+            ...state.ui.expandedKeys,
+            [newSelectionKey]: true, // Expand the new selection by default
+          },
+        },
       } as DocumentState;
 
     case 'DELETE_SELECTION':

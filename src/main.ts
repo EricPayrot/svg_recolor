@@ -30,7 +30,11 @@ function updateProcessing(): void {
       stats = result.stats;
 
       // Apply layer processing
-      const processingResult = applyLayersToSvg(state.strippedSvgText, state);
+      const processingResult = applyLayersToSvg(state.strippedSvgText, state, () => {
+        console.log('Requesting re-render due to async processing completion');
+        updateProcessing();
+        render();
+      });
       processedSvgText = processingResult.svgText;
       processingStats = processingResult.stats;
     } catch (error) {
@@ -48,6 +52,7 @@ function updateProcessing(): void {
 
 // Render function
 function render(): void {
+  console.log('Render called with processedSvgText length:', processedSvgText?.length);
   renderControlPanel(state, dispatch, stats, processedSvgText, processingStats);
   renderSvgViewer(processedSvgText, dispatch);
 }

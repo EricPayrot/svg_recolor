@@ -81,10 +81,28 @@ export function renderSvgViewer(processedSvgText: string | null, dispatch: (acti
     return;
   }
 
+  console.log('renderSvgViewer called with SVG text length:', processedSvgText?.length);
+  console.log('SVG text contains fills:', processedSvgText?.includes('fill='));
+
   try {
     if (processedSvgText) {
       // Inject processed SVG markup directly into DOM
       svgContainer.innerHTML = processedSvgText;
+      console.log('SVG container updated with processed SVG');
+
+      // Check if the SVG has style elements that might override fills
+      const svgElement = svgContainer.querySelector('svg');
+      if (svgElement) {
+        const styleElements = svgElement.querySelectorAll('style');
+        console.log('SVG has', styleElements.length, 'style elements');
+        styleElements.forEach((style, i) => {
+          console.log(`Style ${i} content:`, style.textContent?.substring(0, 100));
+        });
+
+        // Check for CSS rules that might affect fill
+        const cssFillRules = svgElement.querySelectorAll('[style*="fill"], style');
+        console.log('Elements with fill styles:', cssFillRules.length);
+      }
 
       // Add overlay for interactive tools (Phase 5)
       addViewerOverlay(svgContainer, dispatch);
@@ -346,38 +364,75 @@ function renderSelectionsContainer(layer: Layer, state: DocumentState, dispatch:
   const header = node.querySelector('.tree-node-header')!;
   header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: `layer:${layer.id}:selections` }));
 
-  // Add selection dropdown
-  const addContainer = document.createElement('div');
-  addContainer.className = 'selection-add-container';
-
-  const typeSelect = document.createElement('select');
-  typeSelect.className = 'tree-select selection-type-select';
-  const selectionTypes = [
-    { value: 'random', label: 'Random' },
-    { value: 'box', label: 'Box' },
-    { value: 'polygon', label: 'Polygon' }
-  ];
-  selectionTypes.forEach(type => {
-    const option = document.createElement('option');
-    option.value = type.value;
-    option.textContent = type.label;
-    typeSelect.appendChild(option);
-  });
-  typeSelect.addEventListener('click', (e) => e.stopPropagation());
-  typeSelect.addEventListener('change', (e) => e.stopPropagation());
-
+  // Add selection button
   const addBtn = document.createElement('button');
   addBtn.textContent = '+';
   addBtn.className = 'tree-add-btn';
   addBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    const selectedType = typeSelect.value as SelectionNode['type'];
-    dispatch({ type: 'ADD_SELECTION', payload: { layerId: layer.id, selectionType: selectedType } });
+
+    // Create popup menu
+    const popup = document.createElement('div');
+    popup.className = 'selection-popup';
+    popup.style.cssText = `
+      position: absolute;
+      background: white;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+      z-index: 1000;
+      min-width: 120px;
+    `;
+
+    const selectionTypes = [
+      { value: 'random', label: 'Random' },
+      { value: 'box', label: 'Box' },
+      { value: 'polygon', label: 'Polygon' }
+    ];
+
+    selectionTypes.forEach(type => {
+      const option = document.createElement('div');
+      option.textContent = type.label;
+      option.style.cssText = `
+        padding: 8px 12px;
+        cursor: pointer;
+        border-bottom: 1px solid #eee;
+      `;
+      option.style.borderBottom = type.value === 'polygon' ? 'none' : '1px solid #eee';
+
+      option.addEventListener('mouseenter', () => {
+        option.style.backgroundColor = '#f5f5f5';
+      });
+      option.addEventListener('mouseleave', () => {
+        option.style.backgroundColor = 'white';
+      });
+
+      option.addEventListener('click', () => {
+        dispatch({ type: 'ADD_SELECTION', payload: { layerId: layer.id, selectionType: type.value as SelectionNode['type'] } });
+        document.body.removeChild(popup);
+      });
+
+      popup.appendChild(option);
+    });
+
+    // Position popup
+    const btnRect = addBtn.getBoundingClientRect();
+    popup.style.left = btnRect.left + 'px';
+    popup.style.top = (btnRect.bottom + 2) + 'px';
+
+    document.body.appendChild(popup);
+
+    // Close popup when clicking outside
+    const closePopup = (event: MouseEvent) => {
+      if (!popup.contains(event.target as Node) && event.target !== addBtn) {
+        document.body.removeChild(popup);
+        document.removeEventListener('click', closePopup);
+      }
+    };
+    setTimeout(() => document.addEventListener('click', closePopup), 0);
   });
 
-  addContainer.appendChild(typeSelect);
-  addContainer.appendChild(addBtn);
-  header.appendChild(addContainer);
+  header.appendChild(addBtn);
 
   const content = node.querySelector('.tree-node-content')!;
 
@@ -871,7 +926,11 @@ function renderBoxSelectionParams(
   activeBoxButtons.set(buttonKey, activateBtn);
 
   activateBtn.addEventListener('click', () => {
-    if (isActive) {
+    const currentlyActive = activeBoxTarget &&
+      activeBoxTarget.layerId === layerId &&
+      activeBoxTarget.selectionIndex === selectionIndex;
+
+    if (currentlyActive) {
       // Deactivate tool
       activeBoxTarget = null;
       const overlay = document.querySelector('.viewer-overlay') as HTMLElement;
@@ -885,6 +944,12 @@ function renderBoxSelectionParams(
       }
       updateBoxToolButtons();
     } else {
+      // Deactivate any other active box tool first
+      if (activeBoxTarget) {
+        activeBoxTarget = null;
+        updateBoxToolButtons();
+      }
+
       // Activate tool
       activeBoxTarget = { layerId, selectionIndex };
       const overlay = document.querySelector('.viewer-overlay') as HTMLElement;
@@ -1057,6 +1122,121 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     });
     colorRow.appendChild(colorInput);
     content.appendChild(colorRow);
+  } else if (layer.process.type === 'fillFromImage') {
+    // Image drop zone
+    const imageRow = document.createElement('div');
+    imageRow.className = 'parameter-row';
+
+    const imageLabel = document.createElement('label');
+    imageLabel.textContent = 'Image:';
+    imageLabel.className = 'tree-label';
+    imageRow.appendChild(imageLabel);
+
+    // Drop zone container
+    const dropZone = document.createElement('div');
+    dropZone.className = 'image-drop-zone';
+    dropZone.style.cssText = `
+      border: 2px dashed #ccc;
+      border-radius: 4px;
+      padding: 20px;
+      text-align: center;
+      cursor: pointer;
+      background: #f9f9f9;
+      margin-top: 8px;
+      min-height: 60px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    `;
+
+    // Preview image (if exists)
+    if (layer.process.params.imageDataUrl) {
+      const previewImg = document.createElement('img');
+      previewImg.src = layer.process.params.imageDataUrl;
+      previewImg.style.cssText = `
+        max-width: 100px;
+        max-height: 60px;
+        object-fit: contain;
+        margin-bottom: 8px;
+      `;
+      dropZone.appendChild(previewImg);
+    }
+
+    // Drop zone text
+    const dropText = document.createElement('div');
+    dropText.textContent = layer.process.params.imageDataUrl ? 'Drop new image or click to choose' : 'Drop image here or click to choose';
+    dropText.style.cssText = `
+      font-size: 12px;
+      color: #666;
+      pointer-events: none;
+    `;
+    dropZone.appendChild(dropText);
+
+    // Hidden file input
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/*';
+    fileInput.style.display = 'none';
+
+    // File reading function
+    const readFile = (file: File) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const dataUrl = e.target!.result as string;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'imageDataUrl', value: dataUrl }
+        });
+      };
+      reader.readAsDataURL(file);
+    };
+
+    // Click handler
+    dropZone.addEventListener('click', () => {
+      fileInput.click();
+    });
+
+    fileInput.addEventListener('change', (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (file) {
+        readFile(file);
+      }
+    });
+
+    // Drag and drop handlers
+    dropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.style.borderColor = '#007bff';
+      dropZone.style.backgroundColor = '#e7f3ff';
+    });
+
+    dropZone.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.style.borderColor = '#ccc';
+      dropZone.style.backgroundColor = '#f9f9f9';
+    });
+
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      dropZone.style.borderColor = '#ccc';
+      dropZone.style.backgroundColor = '#f9f9f9';
+
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) {
+        const file = files[0];
+        if (file.type.startsWith('image/')) {
+          readFile(file);
+        }
+      }
+    });
+
+    imageRow.appendChild(dropZone);
+    imageRow.appendChild(fileInput);
+    content.appendChild(imageRow);
   } else {
     // Placeholder parameter controls for other processes
     const paramsDiv = document.createElement('div');

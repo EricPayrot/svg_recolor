@@ -2,6 +2,7 @@
 
 import type { DocumentState, ProcessNode } from './state.ts';
 import { applySelectionNodes } from './selection';
+import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage } from './imageSampling';
 
 const SHAPE_ELEMENTS = ['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line'];
 
@@ -63,7 +64,11 @@ export function collectShapes(svgEl: SVGSVGElement): {
   return { shapes, shapeIds };
 }
 
-export function applyLayersToSvg(strippedSvgText: string, state: DocumentState): {
+export function applyLayersToSvg(
+  strippedSvgText: string,
+  state: DocumentState,
+  requestRender?: () => void
+): {
   svgText: string;
   stats: ProcessingStats;
 } {
@@ -100,12 +105,15 @@ export function applyLayersToSvg(strippedSvgText: string, state: DocumentState):
       const selectedShapes = allShapes.filter((_, index) => selectionMask[index]);
 
       // Apply the process only to selected shapes
-      applyProcessToShapes(selectedShapes, layer.process);
+      console.log(`Layer ${layer.id} (${layer.process.type}): selected ${selectedShapes.length} shapes for processing`);
+      const processingDeferred = applyProcessToShapes(selectedShapes, layer.process, svgElement, allShapes, requestRender);
 
       // Update touched mask: shapes that were selected AND had a process other than "none"
-      const layerTouchedMask = selectionMask.map((selected: boolean, _index: number) =>
-        selected && layer.process.type !== 'none'
-      );
+      // Skip if processing was deferred (async)
+      const layerTouchedMask = processingDeferred ? new Array(allShapes.length).fill(false) :
+        selectionMask.map((selected: boolean, _index: number) =>
+          selected && layer.process.type !== 'none'
+        );
 
       // Accumulate touched shapes for use by subsequent layers
       for (let j = 0; j < previousTouchedMask.length; j++) {
@@ -126,8 +134,20 @@ export function applyLayersToSvg(strippedSvgText: string, state: DocumentState):
   // Reverse layerStats to match state.layers order (not processing order)
   layerStats.reverse();
 
+  // Check if shapes actually have fill attributes
+  console.log('Checking fill attributes on processed shapes:');
+  allShapes.slice(0, 5).forEach((shape, i) => {
+    console.log(`Shape ${i} fill attribute:`, shape.getAttribute('fill'));
+  });
+
   // Serialize the processed SVG
   const processedSvgText = serializeSvg(svgElement);
+  console.log('Processed SVG text length:', processedSvgText.length);
+  console.log('Processed SVG contains fill=', processedSvgText.includes('fill='));
+
+  // Check a sample of the SVG text
+  const fillMatches = processedSvgText.match(/fill="[^"]*"/g);
+  console.log('Fill attributes in SVG text:', fillMatches?.slice(0, 5));
 
   return {
     svgText: processedSvgText,
@@ -138,7 +158,13 @@ export function applyLayersToSvg(strippedSvgText: string, state: DocumentState):
   };
 }
 
-function applyProcessToShapes(shapes: SVGGraphicsElement[], process: ProcessNode): void {
+function applyProcessToShapes(
+  shapes: SVGGraphicsElement[],
+  process: ProcessNode,
+  svgElement: SVGSVGElement,
+  allShapes: SVGGraphicsElement[],
+  requestRender?: () => void
+): boolean { // Returns true if processing was deferred (async)
   switch (process.type) {
     case 'none':
       // Do nothing
@@ -146,8 +172,10 @@ function applyProcessToShapes(shapes: SVGGraphicsElement[], process: ProcessNode
 
     case 'fillSolid':
       // Set fill attribute, don't remove stroke
-      shapes.forEach(shape => {
+      console.log('fillSolid processing', shapes.length, 'shapes with color', process.params.color);
+      shapes.forEach((shape, i) => {
         shape.setAttribute('fill', process.params.color);
+        if (i < 3) console.log(`fillSolid shape ${i} set to`, process.params.color);
       });
       break;
 
@@ -159,8 +187,104 @@ function applyProcessToShapes(shapes: SVGGraphicsElement[], process: ProcessNode
       });
       break;
 
+    case 'fillFromImage':
+      console.log('Processing fillFromImage:', process.params);
+      if (!process.params.imageDataUrl) {
+        // No image, do nothing
+        console.log('Skipping fillFromImage: no imageDataUrl');
+        break;
+      }
+
+      // Check if image is already decoded and cached
+      const cachedImage = getCachedImage(process.params.imageDataUrl);
+      if (cachedImage) {
+        // Image is cached, process synchronously
+        console.log('fillFromImage: image cached, processing synchronously');
+
+        try {
+          // Get SVG bounds
+          const svgBounds = getSvgUserBounds(svgElement, allShapes);
+          console.log('SVG bounds for sampling:', svgBounds);
+
+          // Apply fill to each shape - need to get proper bboxes by attaching to DOM
+          const bboxContainer = document.createElement('div');
+          bboxContainer.style.cssText = `
+            position: absolute;
+            left: -10000px;
+            top: -10000px;
+            width: 0;
+            height: 0;
+            overflow: hidden;
+          `;
+          document.body.appendChild(bboxContainer);
+
+          const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+          const originalViewBox = svgElement.getAttribute('viewBox');
+          if (originalViewBox) {
+            tempSvg.setAttribute('viewBox', originalViewBox);
+          }
+          bboxContainer.appendChild(tempSvg);
+
+          shapes.forEach((shape, index) => {
+            if (index < 3) console.log(`fillFromImage processing shape ${index}, original fill:`, shape.getAttribute('fill'));
+
+            // Temporarily attach shape to get proper bbox
+            const originalParent = shape.parentNode;
+            tempSvg.appendChild(shape);
+
+            const bbox = shape.getBBox();
+
+            const center = {
+              x: bbox.x + bbox.width / 2,
+              y: bbox.y + bbox.height / 2
+            };
+
+            // Restore original parent
+            if (originalParent) {
+              originalParent.appendChild(shape);
+            } else {
+              tempSvg.removeChild(shape);
+            }
+
+            // Sample color from image
+            const color = sampleColorAtPoint(center, svgBounds, cachedImage);
+
+            // Set fill the same way as fillSolid
+            shape.setAttribute('fill', color);
+            if (index < 3) console.log(`Shape ${index} fill set to:`, color, 'final fill attr:', shape.getAttribute('fill'));
+          });
+
+          // Clean up
+          bboxContainer.removeChild(tempSvg);
+          document.body.removeChild(bboxContainer);
+
+          console.log('fillFromImage: completed synchronous processing');
+        } catch (error) {
+          console.warn('Failed to process image for fillFromImage:', error);
+        }
+      } else {
+        // Image is not cached, start decode and defer processing
+        console.log('fillFromImage: image not cached, deferring processing');
+        const decodePromise = decodeImage(process.params.imageDataUrl);
+
+        if (requestRender) {
+          decodePromise.then(() => {
+            console.log('fillFromImage: deferred image now ready, requesting re-render');
+            requestRender();
+          }).catch(error => {
+            console.warn('Failed to decode deferred image for fillFromImage:', error);
+          });
+        }
+
+        // Return true to indicate processing was deferred
+        return true;
+      }
+      break;
+
     default:
-      // Other processes not implemented in Phase 3
+      // Other processes not implemented
       break;
   }
+
+  return false; // Processing was not deferred
 }
