@@ -36,7 +36,8 @@ export type ProcessNode =
   | { type: 'fillGradient'; params: { angleDeg: number; stops: { t: number; color: string }[] } }
   | { type: 'fillFromImage'; params: { imageDataUrl: string | null } }
   | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } }
-  | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null } };
+  | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null } }
+  | { type: 'hatch'; params: { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean } };
 
 export type Action =
   | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
@@ -89,8 +90,26 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
       return { imageDataUrl: null };
     case 'fillFromPalette':
       return { mode: 'random' as const, seed: Math.floor(Math.random() * 10000) };
-    case 'fillVariations':
-      return { seed: 1, c1: '#ff0000', c2: '#0000ff', c3: null, c4: null };
+    case 'fillVariations': {
+      // Generate random colors for variety
+      const randomColor = () => '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0');
+      return {
+        seed: 1,
+        c1: randomColor(),
+        c2: randomColor(),
+        c3: null,
+        c4: null
+      };
+    }
+    case 'hatch':
+      return {
+        spacing: 12,
+        lineWidth: 2,
+        angleDeg: 45,
+        strokeColor: '#000000',
+        fillColor: '#ffffff',
+        noFill: true
+      };
     default:
       return {};
   }

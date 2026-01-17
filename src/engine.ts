@@ -4,6 +4,7 @@ import type { DocumentState, ProcessNode } from './state.ts';
 import { applySelectionNodes } from './selection';
 import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage } from './imageSampling';
 import { parseHexColor, sampleGradientAt, hashToUnitFloat } from './color';
+import { createClipPathForShape, createHatchGroup } from './patternGeometry';
 
 const SHAPE_ELEMENTS = ['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line'];
 
@@ -107,7 +108,7 @@ export function applyLayersToSvg(
 
       // Apply the process only to selected shapes
       console.log(`Layer ${layer.id} (${layer.process.type}): selected ${selectedShapes.length} shapes for processing`);
-      const processingDeferred = applyProcessToShapes(selectedShapes, layer.process, svgElement, allShapes, requestRender);
+      const processingDeferred = applyProcessToShapes(selectedShapes, layer.process, svgElement, allShapes, layer.id, requestRender);
 
       // Update touched mask: shapes that were selected AND had a process other than "none"
       // Skip if processing was deferred (async)
@@ -164,6 +165,7 @@ function applyProcessToShapes(
   process: ProcessNode,
   svgElement: SVGSVGElement,
   allShapes: SVGGraphicsElement[],
+  layerId: string,
   requestRender?: () => void
 ): boolean { // Returns true if processing was deferred (async)
   switch (process.type) {
@@ -322,6 +324,78 @@ function applyProcessToShapes(
         // Set fill
         shape.setAttribute('fill', color);
       });
+      break;
+
+    case 'hatch':
+      console.log('Applying hatch to', shapes.length, 'shapes');
+
+      // Create a temporary container for bbox calculations
+      const hatchBboxContainer = document.createElement('div');
+      hatchBboxContainer.style.cssText = `
+        position: absolute;
+        left: -10000px;
+        top: -10000px;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      `;
+      document.body.appendChild(hatchBboxContainer);
+
+      const tempHatchSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const originalHatchViewBox = svgElement.getAttribute('viewBox');
+      if (originalHatchViewBox) {
+        tempHatchSvg.setAttribute('viewBox', originalHatchViewBox);
+      }
+      hatchBboxContainer.appendChild(tempHatchSvg);
+
+      shapes.forEach((shape, index) => {
+        // Get shape bbox by temporarily attaching to DOM
+        const originalParent = shape.parentNode;
+        tempHatchSvg.appendChild(shape);
+
+        const bbox = shape.getBBox();
+
+        // Skip shapes with invalid bboxes
+        if (bbox.width <= 0 || bbox.height <= 0) {
+          if (originalParent) {
+            originalParent.appendChild(shape);
+          } else {
+            tempHatchSvg.removeChild(shape);
+          }
+          return;
+        }
+
+        // No longer need expanded hatch box - using actual bounding box
+
+        // Restore original parent
+        if (originalParent) {
+          originalParent.appendChild(shape);
+        } else {
+          tempHatchSvg.removeChild(shape);
+        }
+
+        // Create unique clip path ID
+        const clipId = `hatch-clip-${layerId}-${index}`;
+
+        // Create clip path for this shape
+        createClipPathForShape(svgElement, shape, clipId);
+
+        // Create hatch group positioned at the bounding box coordinates
+        // Since both shape and hatch group inherit the same ancestor transforms,
+        const hatchGroup = createHatchGroup(document, process.params as any, clipId, bbox);
+
+        // Insert the hatch group immediately after the shape
+        const parent = shape.parentNode;
+        if (parent) {
+          parent.insertBefore(hatchGroup, shape.nextSibling);
+        }
+      });
+
+      // Clean up temporary container
+      hatchBboxContainer.removeChild(tempHatchSvg);
+      document.body.removeChild(hatchBboxContainer);
+
+      console.log('Hatch processing complete');
       break;
 
     default:
