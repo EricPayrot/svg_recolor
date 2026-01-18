@@ -7,6 +7,16 @@ export interface DocumentState {
   globals: {
     globalStrokeWidth: number;
     palette: string[];
+    randomization: {
+      seed: number;
+      enabled: {
+        selections: boolean;
+        processType: boolean;
+        processColors: boolean;
+        processImage: boolean;
+      };
+      imagePool: string[];
+    };
   };
   layers: Layer[];
   ui: {
@@ -58,6 +68,11 @@ export type Action =
   | { type: 'SET_SELECTION_PARAM'; payload: { layerId: string; selectionIndex: number; param: string; value: any } }
   | { type: 'SET_PROCESS_TYPE'; payload: { layerId: string; processType: ProcessNode['type'] } }
   | { type: 'SET_PROCESS_PARAM'; payload: { layerId: string; param: string; value: any } }
+  | { type: 'SET_RANDOMIZATION_SEED'; payload: { seed: number } }
+  | { type: 'TOGGLE_RANDOMIZATION_FLAG'; payload: { flag: 'selections' | 'processType' | 'processColors' | 'processImage'; enabled: boolean } }
+  | { type: 'ADD_RANDOMIZATION_IMAGES'; payload: { dataUrls: string[] } }
+  | { type: 'CLEAR_RANDOMIZATION_IMAGES'; payload: {} }
+  | { type: 'RANDOMIZE_LAYERS'; payload: { scope: 'all' | { layerId: string }; generateNewSeed?: boolean } }
   | { type: 'LOAD_DOCUMENT'; payload: DocumentState };
 
 function getDefaultSelectionParams(type: SelectionNode['type']): SelectionNode['params'] {
@@ -133,6 +148,16 @@ export function createDefaultState(): DocumentState {
     globals: {
       globalStrokeWidth: 1,
       palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff'],
+      randomization: {
+        seed: 1,
+        enabled: {
+          selections: true,
+          processType: false,
+          processColors: true,
+          processImage: true,
+        },
+        imagePool: [],
+      },
     },
     layers: [
       {
@@ -485,6 +510,259 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         }),
       };
 
+    case 'SET_RANDOMIZATION_SEED':
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          randomization: {
+            ...state.globals.randomization,
+            seed: action.payload.seed,
+          },
+        },
+      };
+
+    case 'TOGGLE_RANDOMIZATION_FLAG':
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          randomization: {
+            ...state.globals.randomization,
+            enabled: {
+              ...state.globals.randomization.enabled,
+              [action.payload.flag]: action.payload.enabled,
+            },
+          },
+        },
+      };
+
+    case 'ADD_RANDOMIZATION_IMAGES':
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          randomization: {
+            ...state.globals.randomization,
+            imagePool: [...state.globals.randomization.imagePool, ...action.payload.dataUrls],
+          },
+        },
+      };
+
+    case 'CLEAR_RANDOMIZATION_IMAGES':
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          randomization: {
+            ...state.globals.randomization,
+            imagePool: [],
+          },
+        },
+      };
+
+    case 'RANDOMIZE_LAYERS': {
+      let updatedState = state;
+
+      // Generate a new random seed only when explicitly requested (e.g., from randomize button)
+      if (action.payload.generateNewSeed) {
+        const newSeed = Math.floor(Math.random() * 1000000000) + 1;
+        updatedState = {
+          ...state,
+          globals: {
+            ...state.globals,
+            randomization: {
+              ...state.globals.randomization,
+              seed: newSeed,
+            },
+          },
+        };
+      }
+
+      const settings = updatedState.globals.randomization;
+
+      // Filter layers to randomize based on scope and enabled status
+      let layersToRandomize: Layer[];
+      if (action.payload.scope === 'all') {
+        layersToRandomize = updatedState.layers.filter(layer => layer.enabled);
+      } else {
+        const scope = action.payload.scope as { layerId: string };
+        const layer = updatedState.layers.find(l => l.id === scope.layerId);
+        layersToRandomize = layer && layer.enabled ? [layer] : [];
+      }
+
+      if (layersToRandomize.length === 0) {
+        return state; // No layers to randomize
+      }
+
+      // Helper functions for randomization
+      const makeRng = (seed: number) => {
+        return () => {
+          let t = seed += 0x6D2B79F5;
+          t = Math.imul(t ^ t >>> 15, t | 1);
+          t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+          return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        };
+      };
+
+      const hashStringToInt = (str: string): number => {
+        let hash = 0;
+        for (let i = 0; i < str.length; i++) {
+          const char = str.charCodeAt(i);
+          hash = ((hash << 5) - hash) + char;
+          hash = hash & hash;
+        }
+        return hash >>> 0;
+      };
+
+      const randomInt = (rng: () => number, min: number, max: number): number => {
+        return Math.floor(rng() * (max - min + 1)) + min;
+      };
+
+      const randomColor = (rng: () => number): string => {
+        const r = Math.floor(rng() * 256);
+        const g = Math.floor(rng() * 256);
+        const b = Math.floor(rng() * 256);
+        return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+      };
+
+      const randomChoice = <T>(rng: () => number, array: T[]): T | undefined => {
+        if (array.length === 0) return undefined;
+        const index = Math.floor(rng() * array.length);
+        return array[index];
+      };
+
+      // Create new layers with randomization applied
+      const newLayers = state.layers.map(layer => {
+        if (!layersToRandomize.includes(layer)) {
+          return layer; // Return unchanged layer
+        }
+
+        // Create RNG for this layer
+        const layerHash = hashStringToInt(layer.id);
+        const saltHash = hashStringToInt("layer");
+        const derivedSeed = settings.seed ^ layerHash ^ saltHash;
+        const layerRng = makeRng(derivedSeed);
+
+        let newLayer = { ...layer };
+
+        // Randomize selections if enabled
+        if (settings.enabled.selections) {
+          const newSelections = layer.selections.map((selection: SelectionNode) => {
+            if (selection.enabled && selection.type === 'random') {
+              const newSeed = randomInt(layerRng, 1, 1000000000);
+              return {
+                ...selection,
+                params: {
+                  ...selection.params,
+                  seed: newSeed,
+                },
+              };
+            }
+            return selection;
+          });
+          newLayer = { ...newLayer, selections: newSelections };
+        }
+
+        // Randomize process if any process randomization is enabled
+        if (settings.enabled.processType || settings.enabled.processColors || settings.enabled.processImage) {
+          let newProcess = { ...layer.process };
+
+          // Randomize process type first if enabled
+          if (settings.enabled.processType) {
+            const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots'];
+            const newType = randomChoice(layerRng, allowedTypes) || 'fillSolid';
+
+            // Set default params for the new type
+            switch (newType) {
+              case 'fillSolid':
+                newProcess = { type: 'fillSolid', params: { color: randomColor(layerRng) } };
+                break;
+              case 'stroke':
+                newProcess = { type: 'stroke', params: { width: 2, color: randomColor(layerRng) } };
+                break;
+              case 'fillFromImage':
+                newProcess = { type: 'fillFromImage', params: { imageDataUrl: null } };
+                break;
+              case 'fillVariations':
+                newProcess = { type: 'fillVariations', params: {
+                  seed: randomInt(layerRng, 1, 1000000000),
+                  c1: randomColor(layerRng),
+                  c2: randomColor(layerRng),
+                  c3: null,
+                  c4: null,
+                }};
+                break;
+              case 'hatch':
+                newProcess = { type: 'hatch', params: {
+                  spacing: 30,
+                  lineWidth: 2,
+                  angleDeg: 45,
+                  strokeColor: randomColor(layerRng),
+                  fillColor: randomColor(layerRng),
+                  noFill: true,
+                }};
+                break;
+              case 'dots':
+                newProcess = { type: 'dots', params: {
+                  spacing: 30,
+                  dotSize: 5,
+                  angleDeg: 45,
+                  dotColor: randomColor(layerRng),
+                  fillColor: randomColor(layerRng),
+                  noFill: true,
+                }};
+                break;
+              default:
+                // Keep existing process if type is not supported
+                break;
+            }
+          }
+
+          // Randomize colors if enabled
+          if (settings.enabled.processColors) {
+            switch (newProcess.type) {
+              case 'fillSolid':
+                newProcess.params.color = randomColor(layerRng);
+                break;
+              case 'stroke':
+                newProcess.params.color = randomColor(layerRng);
+                break;
+              case 'fillVariations':
+                newProcess.params.c1 = randomColor(layerRng);
+                newProcess.params.c2 = randomColor(layerRng);
+                if (newProcess.params.c3 !== null) newProcess.params.c3 = randomColor(layerRng);
+                if (newProcess.params.c4 !== null) newProcess.params.c4 = randomColor(layerRng);
+                break;
+              case 'hatch':
+                newProcess.params.strokeColor = randomColor(layerRng);
+                newProcess.params.fillColor = randomColor(layerRng);
+                break;
+              case 'dots':
+                newProcess.params.dotColor = randomColor(layerRng);
+                newProcess.params.fillColor = randomColor(layerRng);
+                break;
+            }
+          }
+
+          // Randomize fillFromImage if applicable and enabled
+          if (settings.enabled.processImage && newProcess.type === 'fillFromImage') {
+            const randomImage = randomChoice(layerRng, settings.imagePool);
+            newProcess.params.imageDataUrl = randomImage || null;
+          }
+
+          newLayer = { ...newLayer, process: newProcess };
+        }
+
+        return newLayer;
+      });
+
+      return {
+        ...updatedState,
+        layers: newLayers,
+      };
+    }
+
     case 'LOAD_DOCUMENT':
       return action.payload;
 
@@ -543,6 +821,37 @@ export function parseDocument(jsonText: string): DocumentState {
 
   if (!Array.isArray(parsed.layers)) {
     throw new Error('Invalid layers');
+  }
+
+  // Backfill randomization settings for older documents
+  if (!parsed.globals) {
+    parsed.globals = {
+      globalStrokeWidth: 1,
+      palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff'],
+      randomization: {
+        seed: 1,
+        enabled: {
+          selections: true,
+          processType: false,
+          processColors: true,
+          processImage: true,
+        },
+        imagePool: [],
+      },
+    };
+  } else {
+    if (!parsed.globals.randomization) {
+      parsed.globals.randomization = {
+        seed: 1,
+        enabled: {
+          selections: true,
+          processType: false,
+          processColors: true,
+          processImage: true,
+        },
+        imagePool: [],
+      };
+    }
   }
 
   return parsed as DocumentState;

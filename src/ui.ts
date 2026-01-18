@@ -65,6 +65,10 @@ export function renderControlPanel(
     const globalNode = renderGlobalNode(state, dispatch, stats, processedSvgText, processingStats);
     panel.appendChild(globalNode);
 
+    // Randomization section
+    const randomizationNode = renderRandomizationNode(state, dispatch);
+    panel.appendChild(randomizationNode);
+
     // Layers section
     const layersNode = renderLayersNode(state, dispatch);
     panel.appendChild(layersNode);
@@ -221,6 +225,137 @@ function renderGlobalNode(
   return node;
 }
 
+function renderRandomizationNode(state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
+  const node = createTreeNode('Randomization', 'section:randomization', 0, state.ui.expandedKeys['section:randomization']);
+  const header = node.querySelector('.tree-node-header')!;
+  header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: 'section:randomization' }));
+
+  // Add randomize button to header
+  const controlsDiv = document.createElement('div');
+  controlsDiv.className = 'tree-node-controls';
+
+  const randomizeBtn = document.createElement('button');
+  randomizeBtn.textContent = '🎲';
+  randomizeBtn.className = 'tree-action-btn';
+  randomizeBtn.title = 'Randomize all enabled layers';
+  randomizeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dispatch({ type: 'RANDOMIZE_LAYERS', payload: { scope: 'all', generateNewSeed: true } });
+  });
+  controlsDiv.appendChild(randomizeBtn);
+
+  header.appendChild(controlsDiv);
+
+  const content = node.querySelector('.tree-node-content')!;
+
+  // Seed input
+  const seedRow = document.createElement('div');
+  seedRow.className = 'parameter-row';
+
+  const seedLabel = document.createElement('label');
+  seedLabel.textContent = 'Seed:';
+  seedLabel.className = 'tree-label';
+  seedRow.appendChild(seedLabel);
+
+  const seedInput = document.createElement('input');
+  seedInput.type = 'number';
+  seedInput.min = '1';
+  seedInput.value = state.globals.randomization.seed.toString();
+  seedInput.className = 'tree-input';
+  seedInput.addEventListener('change', (e) => {
+    const value = parseInt((e.target as HTMLInputElement).value);
+    if (!isNaN(value) && value >= 1) {
+      dispatch({ type: 'SET_RANDOMIZATION_SEED', payload: { seed: value } });
+      // Immediately randomize with the new seed
+      dispatch({ type: 'RANDOMIZE_LAYERS', payload: { scope: 'all' } });
+    }
+  });
+  seedRow.appendChild(seedInput);
+  content.appendChild(seedRow);
+
+  // Randomization toggles
+  const toggles = [
+    { key: 'selections' as const, label: 'Randomize selections' },
+    { key: 'processType' as const, label: 'Randomize process type' },
+    { key: 'processColors' as const, label: 'Randomize process colors' },
+    { key: 'processImage' as const, label: 'Randomize fillFromImage' },
+  ];
+
+  toggles.forEach(({ key, label }) => {
+    const row = document.createElement('div');
+    row.className = 'parameter-row';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = state.globals.randomization.enabled[key];
+    checkbox.className = 'tree-checkbox';
+    checkbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({ type: 'TOGGLE_RANDOMIZATION_FLAG', payload: { flag: key, enabled } });
+    });
+
+    const labelEl = document.createElement('label');
+    labelEl.textContent = label;
+    labelEl.className = 'tree-label';
+
+    row.appendChild(checkbox);
+    row.appendChild(labelEl);
+    content.appendChild(row);
+  });
+
+  // Image pool section
+  const imageRow = document.createElement('div');
+  imageRow.className = 'parameter-row';
+
+  const imageLabel = document.createElement('label');
+  imageLabel.textContent = `Select folder with images (${state.globals.randomization.imagePool.length} loaded)`;
+  imageLabel.className = 'tree-label';
+  imageRow.appendChild(imageLabel);
+
+  const imageInput = document.createElement('input');
+  imageInput.type = 'file';
+  imageInput.accept = 'image/*';
+  imageInput.multiple = true;
+  // Allow selecting entire folders (webkitdirectory for better folder support)
+  imageInput.setAttribute('webkitdirectory', '');
+  imageInput.setAttribute('directory', ''); // Standard directory attribute
+  imageInput.className = 'tree-input';
+  imageInput.addEventListener('change', async (e) => {
+    const files = (e.target as HTMLInputElement).files;
+    if (files && files.length > 0) {
+      const dataUrls: string[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        try {
+          const dataUrl = await readFileAsDataURL(file);
+          dataUrls.push(dataUrl);
+        } catch (error) {
+          console.error('Error reading file:', error);
+        }
+      }
+      if (dataUrls.length > 0) {
+        dispatch({ type: 'ADD_RANDOMIZATION_IMAGES', payload: { dataUrls } });
+      }
+      // Reset input
+      (e.target as HTMLInputElement).value = '';
+    }
+  });
+  imageRow.appendChild(imageInput);
+  content.appendChild(imageRow);
+
+  return node;
+}
+
+// Helper function to read file as DataURL
+function readFileAsDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 function renderLayersNode(state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
   const node = createTreeNode('Layers', 'layers', 0, state.ui.expandedKeys['layers']);
   const header = node.querySelector('.tree-node-header')!;
@@ -349,6 +484,17 @@ function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: 
     });
   });
   controlsDiv.appendChild(enabledCheckbox);
+
+  // Dice button for layer randomization
+  const diceBtn = document.createElement('button');
+  diceBtn.textContent = '🎲';
+  diceBtn.className = 'tree-action-btn';
+  diceBtn.title = 'Randomize this layer';
+  diceBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    dispatch({ type: 'RANDOMIZE_LAYERS', payload: { scope: { layerId: layer.id }, generateNewSeed: true } });
+  });
+  controlsDiv.appendChild(diceBtn);
 
   // Action buttons
   const actionsDiv = document.createElement('div');
