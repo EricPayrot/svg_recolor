@@ -3,6 +3,7 @@
 export interface DocumentState {
   version: number;
   inputSvgText: string | null;
+  inputSvgFilename: string | null;
   strippedSvgText: string | null;
   globals: {
     globalStrokeWidth: number;
@@ -15,7 +16,7 @@ export interface DocumentState {
         processColors: boolean;
         processImage: boolean;
       };
-      imagePool: string[];
+      imagePool: File[];
     };
   };
   layers: Layer[];
@@ -52,6 +53,7 @@ export type ProcessNode =
 
 export type Action =
   | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
+  | { type: 'SET_INPUT_SVG_FILENAME'; payload: string }
   | { type: 'SET_STRIPPED_SVG_TEXT'; payload: string }
   | { type: 'TOGGLE_EXPANDED'; payload: string }
   | { type: 'SET_GLOBAL_STROKE_WIDTH'; payload: number }
@@ -70,7 +72,7 @@ export type Action =
   | { type: 'SET_PROCESS_PARAM'; payload: { layerId: string; param: string; value: any } }
   | { type: 'SET_RANDOMIZATION_SEED'; payload: { seed: number } }
   | { type: 'TOGGLE_RANDOMIZATION_FLAG'; payload: { flag: 'selections' | 'processType' | 'processColors' | 'processImage'; enabled: boolean } }
-  | { type: 'ADD_RANDOMIZATION_IMAGES'; payload: { dataUrls: string[] } }
+  | { type: 'ADD_RANDOMIZATION_IMAGES'; payload: { files: File[] } }
   | { type: 'CLEAR_RANDOMIZATION_IMAGES'; payload: {} }
   | { type: 'RANDOMIZE_LAYERS'; payload: { scope: 'all' | { layerId: string }; generateNewSeed?: boolean } }
   | { type: 'LOAD_DOCUMENT'; payload: DocumentState };
@@ -144,6 +146,7 @@ export function createDefaultState(): DocumentState {
   return {
     version: 1,
     inputSvgText: null,
+    inputSvgFilename: null,
     strippedSvgText: null,
     globals: {
       globalStrokeWidth: 1,
@@ -191,6 +194,9 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
   switch (action.type) {
     case 'SET_INPUT_SVG_TEXT':
       return { ...state, inputSvgText: action.payload };
+
+    case 'SET_INPUT_SVG_FILENAME':
+      return { ...state, inputSvgFilename: action.payload };
 
     case 'SET_STRIPPED_SVG_TEXT':
       return { ...state, strippedSvgText: action.payload };
@@ -544,7 +550,7 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
           ...state.globals,
           randomization: {
             ...state.globals.randomization,
-            imagePool: [...state.globals.randomization.imagePool, ...action.payload.dataUrls],
+            imagePool: [...state.globals.randomization.imagePool, ...action.payload.files],
           },
         },
       };
@@ -672,6 +678,7 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
           if (settings.enabled.processType) {
             const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots'];
             const newType = randomChoice(layerRng, allowedTypes) || 'fillSolid';
+            console.log('Randomization: Changing process type to', newType);
 
             // Set default params for the new type
             switch (newType) {
@@ -747,8 +754,10 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
           // Randomize fillFromImage if applicable and enabled
           if (settings.enabled.processImage && newProcess.type === 'fillFromImage') {
-            const randomImage = randomChoice(layerRng, settings.imagePool);
-            newProcess.params.imageDataUrl = randomImage || null;
+            console.log('Randomization: Setting fillFromImage layer to load image on-demand');
+            // For on-demand loading, we don't pre-select images during randomization
+            // Instead, images will be randomly selected during SVG processing
+            newProcess.params.imageDataUrl = null;
           }
 
           newLayer = { ...newLayer, process: newProcess };
@@ -823,7 +832,11 @@ export function parseDocument(jsonText: string): DocumentState {
     throw new Error('Invalid layers');
   }
 
-  // Backfill randomization settings for older documents
+  // Backfill missing fields for older documents
+  if (parsed.inputSvgFilename === undefined) {
+    parsed.inputSvgFilename = null;
+  }
+
   if (!parsed.globals) {
     parsed.globals = {
       globalStrokeWidth: 1,

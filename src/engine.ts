@@ -108,7 +108,7 @@ export function applyLayersToSvg(
 
       // Apply the process only to selected shapes
       console.log(`Layer ${layer.id} (${layer.process.type}): selected ${selectedShapes.length} shapes for processing`);
-      const processingDeferred = applyProcessToShapes(selectedShapes, layer.process, svgElement, allShapes, layer.id, requestRender);
+      const processingDeferred = applyProcessToShapes(selectedShapes, layer.process, svgElement, allShapes, layer.id, state.globals.randomization.imagePool, requestRender);
 
       // Update touched mask: shapes that were selected AND had a process other than "none"
       // Skip if processing was deferred (async)
@@ -166,6 +166,7 @@ function applyProcessToShapes(
   svgElement: SVGSVGElement,
   allShapes: SVGGraphicsElement[],
   layerId: string,
+  imagePool: File[],
   requestRender?: () => void
 ): boolean { // Returns true if processing was deferred (async)
   switch (process.type) {
@@ -191,10 +192,48 @@ function applyProcessToShapes(
       break;
 
     case 'fillFromImage':
-      console.log('Processing fillFromImage:', process.params);
+      console.log('Processing fillFromImage:', process.params, 'imagePool length:', imagePool.length);
+
       if (!process.params.imageDataUrl) {
-        // No image, do nothing
-        console.log('Skipping fillFromImage: no imageDataUrl');
+        // Check if we have images available to randomly select from
+        if (imagePool.length > 0) {
+          // Randomly select an image and load it
+          const selectedIndex = Math.floor(Math.random() * imagePool.length);
+          const selectedFile = imagePool[selectedIndex];
+
+          try {
+            console.log('fillFromImage: starting async image loading');
+
+            // Load the image asynchronously
+            const reader = new FileReader();
+            reader.onload = (e) => {
+              const dataUrl = e.target?.result as string;
+              if (dataUrl) {
+                process.params.imageDataUrl = dataUrl;
+                console.log('fillFromImage: image loaded successfully, requesting re-render');
+                // Request re-processing with the loaded image
+                if (requestRender) {
+                  requestRender();
+                }
+              }
+            };
+            reader.onerror = () => {
+              console.error('Failed to load randomly selected image');
+              process.params.imageDataUrl = null;
+              if (requestRender) {
+                requestRender();
+              }
+            };
+            reader.readAsDataURL(selectedFile);
+
+            // Return true to indicate processing is deferred
+            return true;
+          } catch (error) {
+            console.error('Error setting up image loading:', error);
+          }
+        } else {
+          console.log('Skipping fillFromImage: no images available in pool');
+        }
         break;
       }
 

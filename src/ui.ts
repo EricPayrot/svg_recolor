@@ -135,6 +135,24 @@ function renderGlobalNode(
   const header = node.querySelector('.tree-node-header')!;
   header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: 'global' }));
 
+  // Add Export SVG button to header
+  const headerControlsDiv = document.createElement('div');
+  headerControlsDiv.className = 'tree-node-controls';
+  headerControlsDiv.style.marginLeft = 'auto'; // Push the entire controls div to the far right
+
+  const exportButton = document.createElement('button');
+  exportButton.textContent = 'Export SVG';
+  exportButton.className = 'tree-action-btn';
+  exportButton.title = 'Export SVG';
+  exportButton.disabled = !processedSvgText;
+  exportButton.addEventListener('click', (e) => {
+    e.stopPropagation(); // Prevent triggering header collapse toggle
+    handleExportSvg(processedSvgText, state);
+  });
+  headerControlsDiv.appendChild(exportButton);
+
+  header.appendChild(headerControlsDiv);
+
   const content = node.querySelector('.tree-node-content')!;
 
   // SVG Import
@@ -214,13 +232,6 @@ function renderGlobalNode(
   loadButton.addEventListener('click', () => handleLoadDocument(dispatch));
   content.appendChild(loadButton);
 
-  // Export SVG
-  const exportButton = document.createElement('button');
-  exportButton.textContent = 'Export SVG';
-  exportButton.disabled = !processedSvgText;
-  exportButton.className = 'tree-button';
-  exportButton.addEventListener('click', () => handleExportSvg(processedSvgText));
-  content.appendChild(exportButton);
 
   return node;
 }
@@ -308,7 +319,7 @@ function renderRandomizationNode(state: DocumentState, dispatch: (action: Action
   imageRow.className = 'parameter-row';
 
   const imageLabel = document.createElement('label');
-  imageLabel.textContent = `Select folder with images (${state.globals.randomization.imagePool.length} loaded)`;
+  imageLabel.textContent = `Select folder with images (${state.globals.randomization.imagePool.length} available)`;
   imageLabel.className = 'tree-label';
   imageRow.appendChild(imageLabel);
 
@@ -323,18 +334,13 @@ function renderRandomizationNode(state: DocumentState, dispatch: (action: Action
   imageInput.addEventListener('change', async (e) => {
     const files = (e.target as HTMLInputElement).files;
     if (files && files.length > 0) {
-      const dataUrls: string[] = [];
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        try {
-          const dataUrl = await readFileAsDataURL(file);
-          dataUrls.push(dataUrl);
-        } catch (error) {
-          console.error('Error reading file:', error);
-        }
-      }
-      if (dataUrls.length > 0) {
-        dispatch({ type: 'ADD_RANDOMIZATION_IMAGES', payload: { dataUrls } });
+      // Convert FileList to Array and filter for image files
+      const imageFiles = Array.from(files).filter(file =>
+        file.type.startsWith('image/')
+      );
+
+      if (imageFiles.length > 0) {
+        dispatch({ type: 'ADD_RANDOMIZATION_IMAGES', payload: { files: imageFiles } });
       }
       // Reset input
       (e.target as HTMLInputElement).value = '';
@@ -346,15 +352,6 @@ function renderRandomizationNode(state: DocumentState, dispatch: (action: Action
   return node;
 }
 
-// Helper function to read file as DataURL
-function readFileAsDataURL(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
 
 function renderLayersNode(state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
   const node = createTreeNode('Layers', 'layers', 0, state.ui.expandedKeys['layers']);
@@ -2292,6 +2289,7 @@ async function handleSvgImport(dispatch: (action: Action) => void): Promise<void
         const { strippedSvg } = processSvgImport(svgText);
 
         dispatch({ type: 'SET_INPUT_SVG_TEXT', payload: svgText });
+        dispatch({ type: 'SET_INPUT_SVG_FILENAME', payload: file.name });
         dispatch({ type: 'SET_STRIPPED_SVG_TEXT', payload: strippedSvg });
       } catch (error) {
         alert(`Failed to import SVG: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -2304,10 +2302,32 @@ async function handleSvgImport(dispatch: (action: Action) => void): Promise<void
   }
 }
 
+function generateFilename(state: DocumentState, extension: string): string {
+  // Get base name from imported SVG filename (without extension)
+  let baseName = 'document';
+  if (state.inputSvgFilename) {
+    // Remove .svg extension if present
+    baseName = state.inputSvgFilename.replace(/\.svg$/i, '');
+  }
+
+  // Get current date/time to the minute
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  const hours = String(now.getHours()).padStart(2, '0');
+  const minutes = String(now.getMinutes()).padStart(2, '0');
+
+  const dateTime = `${year}${month}${day}_${hours}${minutes}`;
+
+  return `${baseName}_${dateTime}.${extension}`;
+}
+
 function handleSaveDocument(state: DocumentState): void {
   import('./state.ts').then(({ serializeDocument }) => {
     const jsonText = serializeDocument(state);
-    downloadText('document.json', jsonText, 'application/json');
+    const filename = generateFilename(state, 'json');
+    downloadText(filename, jsonText, 'application/json');
   });
 }
 
@@ -2337,9 +2357,10 @@ async function handleLoadDocument(dispatch: (action: Action) => void): Promise<v
   }
 }
 
-function handleExportSvg(processedSvgText: string | null): void {
+function handleExportSvg(processedSvgText: string | null, state: DocumentState): void {
   if (!processedSvgText) return;
-  downloadText('exported.svg', processedSvgText, 'image/svg+xml');
+  const filename = generateFilename(state, 'svg');
+  downloadText(filename, processedSvgText, 'image/svg+xml');
 }
 
 function downloadText(filename: string, text: string, mimeType: string): void {
