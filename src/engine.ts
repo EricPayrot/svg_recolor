@@ -4,7 +4,7 @@ import type { DocumentState, ProcessNode } from './state.ts';
 import { applySelectionNodes } from './selection';
 import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage } from './imageSampling';
 import { parseHexColor, sampleGradientAt, hashToUnitFloat } from './color';
-import { createClipPathForShape, createHatchGroup } from './patternGeometry';
+import { createClipPathForShape, createHatchGroup, createDotsGroup } from './patternGeometry';
 
 const SHAPE_ELEMENTS = ['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line'];
 
@@ -396,6 +396,76 @@ function applyProcessToShapes(
       document.body.removeChild(hatchBboxContainer);
 
       console.log('Hatch processing complete');
+      break;
+
+    case 'dots':
+      console.log('Applying dots to', shapes.length, 'shapes');
+
+      // Create a temporary container for bbox calculations
+      const dotsBboxContainer = document.createElement('div');
+      dotsBboxContainer.style.cssText = `
+        position: absolute;
+        left: -10000px;
+        top: -10000px;
+        width: 0;
+        height: 0;
+        overflow: hidden;
+      `;
+      document.body.appendChild(dotsBboxContainer);
+
+      const tempDotsSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const originalDotsViewBox = svgElement.getAttribute('viewBox');
+      if (originalDotsViewBox) {
+        tempDotsSvg.setAttribute('viewBox', originalDotsViewBox);
+      }
+      dotsBboxContainer.appendChild(tempDotsSvg);
+
+      shapes.forEach((shape, index) => {
+        // Get shape bbox by temporarily attaching to DOM
+        const originalParent = shape.parentNode;
+        tempDotsSvg.appendChild(shape);
+
+        const bbox = shape.getBBox();
+
+        // Skip shapes with invalid bboxes
+        if (bbox.width <= 0 || bbox.height <= 0) {
+          if (originalParent) {
+            originalParent.appendChild(shape);
+          } else {
+            tempDotsSvg.removeChild(shape);
+          }
+          return;
+        }
+
+        // Restore original parent
+        if (originalParent) {
+          originalParent.appendChild(shape);
+        } else {
+          tempDotsSvg.removeChild(shape);
+        }
+
+        // Create unique clip path ID
+        const clipId = `dots-clip-${layerId}-${index}`;
+
+        // Create clip path for this shape
+        createClipPathForShape(svgElement, shape, clipId);
+
+        // Create dots group positioned at the bounding box coordinates
+        // Since both shape and dots group inherit the same ancestor transforms,
+        const dotsGroup = createDotsGroup(svgElement, document, process.params as any, clipId, bbox);
+
+        // Insert the dots group immediately after the shape
+        const parent = shape.parentNode;
+        if (parent) {
+          parent.insertBefore(dotsGroup, shape.nextSibling);
+        }
+      });
+
+      // Clean up temporary container
+      dotsBboxContainer.removeChild(tempDotsSvg);
+      document.body.removeChild(dotsBboxContainer);
+
+      console.log('Dots processing complete');
       break;
 
     default:

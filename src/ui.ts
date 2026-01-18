@@ -1104,7 +1104,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   const typeSelect = document.createElement('select');
   typeSelect.className = 'tree-select';
-  const processTypes = ['none', 'fillSolid', 'stroke', 'fillGradient', 'fillFromImage', 'fillFromPalette', 'fillVariations', 'hatch'];
+  const processTypes = ['none', 'fillSolid', 'stroke', 'fillGradient', 'fillFromImage', 'fillFromPalette', 'fillVariations', 'hatch', 'dots'];
   processTypes.forEach(type => {
     const option = document.createElement('option');
     option.value = type;
@@ -1713,6 +1713,243 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     strokeColorButton.appendChild(strokeColorInput);
     strokeColorRow.appendChild(strokeColorButton);
     content.appendChild(strokeColorRow);
+
+    // No fill checkbox
+    const noFillRow = document.createElement('div');
+    noFillRow.className = 'parameter-row';
+
+    const noFillLabel = document.createElement('label');
+    noFillLabel.textContent = 'No Background:';
+    noFillLabel.className = 'tree-label';
+    noFillRow.appendChild(noFillLabel);
+
+    const noFillCheckbox = document.createElement('input');
+    noFillCheckbox.type = 'checkbox';
+    noFillCheckbox.checked = params.noFill;
+    noFillCheckbox.className = 'tree-input';
+    noFillCheckbox.addEventListener('change', (e) => {
+      const value = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'noFill', value }
+      });
+    });
+    noFillRow.appendChild(noFillCheckbox);
+    content.appendChild(noFillRow);
+
+    // Fill color input (only if noFill is false)
+    if (!params.noFill) {
+      const fillColorRow = document.createElement('div');
+      fillColorRow.className = 'parameter-row';
+
+      const fillColorLabel = document.createElement('label');
+      fillColorLabel.textContent = 'Background:';
+      fillColorLabel.className = 'tree-label';
+      fillColorRow.appendChild(fillColorLabel);
+
+      // Custom color picker for fill color
+      const fillColorButton = document.createElement('button');
+      fillColorButton.className = 'color-picker-button';
+      fillColorButton.style.cssText = `
+        background: ${params.fillColor};
+        border: 1px solid #ccc;
+        border-radius: 3px;
+        width: 30px;
+        height: 20px;
+        cursor: pointer;
+        display: inline-block;
+        position: relative;
+      `;
+      fillColorButton.title = 'Click to open color picker';
+
+      const fillColorInput = document.createElement('input');
+      fillColorInput.type = 'color';
+      fillColorInput.value = params.fillColor;
+      fillColorInput.style.cssText = `
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 30px;
+        height: 20px;
+        opacity: 0;
+        cursor: pointer;
+        border: none;
+      `;
+      fillColorInput.className = 'tree-input color-input';
+
+      fillColorInput.addEventListener('input', (e) => {
+        const newColor = (e.target as HTMLInputElement).value;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'fillColor', value: newColor }
+        });
+        fillColorButton.style.background = newColor;
+        fillColorInput.value = newColor;
+      });
+
+      // Close picker when clicking outside
+      const handleFillOutsideClick = (e: MouseEvent) => {
+        if (!fillColorButton.contains(e.target as Node)) {
+          document.removeEventListener('click', handleFillOutsideClick);
+        }
+      };
+
+      fillColorInput.addEventListener('focus', () => {
+        setTimeout(() => document.addEventListener('click', handleFillOutsideClick), 10);
+      });
+
+      fillColorButton.appendChild(fillColorInput);
+      fillColorRow.appendChild(fillColorButton);
+      content.appendChild(fillColorRow);
+    }
+  } else if (layer.process.type === 'dots') {
+    const params = layer.process.params as { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean };
+
+    // Dot size input
+    const dotSizeRow = document.createElement('div');
+    dotSizeRow.className = 'parameter-row';
+
+    const dotSizeLabel = document.createElement('label');
+    dotSizeLabel.textContent = 'Dot Size:';
+    dotSizeLabel.className = 'tree-label';
+    dotSizeRow.appendChild(dotSizeLabel);
+
+    const dotSizeInput = document.createElement('input');
+    dotSizeInput.type = 'number';
+    dotSizeInput.min = '0.1';
+    dotSizeInput.step = '0.1';
+    dotSizeInput.value = params.dotSize.toString();
+    dotSizeInput.className = 'tree-input';
+    dotSizeInput.addEventListener('change', (e) => {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value >= 0.1) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'dotSize', value }
+        });
+      }
+    });
+    dotSizeRow.appendChild(dotSizeInput);
+    content.appendChild(dotSizeRow);
+
+    // Spacing input
+    const spacingRow = document.createElement('div');
+    spacingRow.className = 'parameter-row';
+
+    const spacingLabel = document.createElement('label');
+    spacingLabel.textContent = 'Spacing:';
+    spacingLabel.className = 'tree-label';
+    spacingRow.appendChild(spacingLabel);
+
+    const spacingInput = document.createElement('input');
+    spacingInput.type = 'number';
+    spacingInput.min = '0.5';
+    spacingInput.step = '0.5';
+    spacingInput.value = params.spacing.toString();
+    spacingInput.className = 'tree-input';
+    spacingInput.addEventListener('change', (e) => {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value >= 0.5) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'spacing', value }
+        });
+      }
+    });
+    spacingRow.appendChild(spacingInput);
+    content.appendChild(spacingRow);
+
+    // Angle input
+    const angleRow = document.createElement('div');
+    angleRow.className = 'parameter-row';
+
+    const angleLabel = document.createElement('label');
+    angleLabel.textContent = 'Angle:';
+    angleLabel.className = 'tree-label';
+    angleRow.appendChild(angleLabel);
+
+    const angleInput = document.createElement('input');
+    angleInput.type = 'number';
+    angleInput.min = '-180';
+    angleInput.max = '180';
+    angleInput.step = '1';
+    angleInput.value = params.angleDeg.toString();
+    angleInput.className = 'tree-input';
+    angleInput.addEventListener('change', (e) => {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value)) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'angleDeg', value }
+        });
+      }
+    });
+    angleRow.appendChild(angleInput);
+    content.appendChild(angleRow);
+
+    // Dot color input
+    const dotColorRow = document.createElement('div');
+    dotColorRow.className = 'parameter-row';
+
+    const dotColorLabel = document.createElement('label');
+    dotColorLabel.textContent = 'Dot Color:';
+    dotColorLabel.className = 'tree-label';
+    dotColorRow.appendChild(dotColorLabel);
+
+    // Custom color picker for dot color
+    const dotColorButton = document.createElement('button');
+    dotColorButton.className = 'color-picker-button';
+    dotColorButton.style.cssText = `
+      background: ${params.dotColor};
+      border: 1px solid #ccc;
+      border-radius: 3px;
+      width: 30px;
+      height: 20px;
+      cursor: pointer;
+      display: inline-block;
+      position: relative;
+    `;
+    dotColorButton.title = 'Click to open color picker';
+
+    const dotColorInput = document.createElement('input');
+    dotColorInput.type = 'color';
+    dotColorInput.value = params.dotColor;
+    dotColorInput.style.cssText = `
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 30px;
+      height: 20px;
+      opacity: 0;
+      cursor: pointer;
+      border: none;
+    `;
+    dotColorInput.className = 'tree-input color-input';
+
+    dotColorInput.addEventListener('input', (e) => {
+      const newColor = (e.target as HTMLInputElement).value;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'dotColor', value: newColor }
+      });
+      dotColorButton.style.background = newColor;
+      dotColorInput.value = newColor;
+    });
+
+    // Close picker when clicking outside
+    const handleDotOutsideClick = (e: MouseEvent) => {
+      if (!dotColorButton.contains(e.target as Node)) {
+        document.removeEventListener('click', handleDotOutsideClick);
+      }
+    };
+
+    dotColorInput.addEventListener('focus', () => {
+      setTimeout(() => document.addEventListener('click', handleDotOutsideClick), 10);
+    });
+
+    dotColorButton.appendChild(dotColorInput);
+    dotColorRow.appendChild(dotColorButton);
+    content.appendChild(dotColorRow);
 
     // No fill checkbox
     const noFillRow = document.createElement('div');

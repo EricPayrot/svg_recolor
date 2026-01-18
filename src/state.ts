@@ -37,7 +37,8 @@ export type ProcessNode =
   | { type: 'fillFromImage'; params: { imageDataUrl: string | null } }
   | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } }
   | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null } }
-  | { type: 'hatch'; params: { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean } };
+  | { type: 'hatch'; params: { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean } }
+  | { type: 'dots'; params: { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean } };
 
 export type Action =
   | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
@@ -109,6 +110,15 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
         strokeColor: '#000000',
         fillColor: '#ffffff',
         noFill: true
+      };
+    case 'dots':
+      return {
+        spacing: 10,
+        dotSize: 4,
+        angleDeg: 0,
+        dotColor: '#000000',
+        fillColor: '#ffffff',
+        noFill: false
       };
     default:
       return {};

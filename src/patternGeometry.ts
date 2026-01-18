@@ -17,6 +17,15 @@ export interface HatchParams {
   noFill: boolean;
 }
 
+export interface DotsParams {
+  spacing: number;
+  dotSize: number;
+  angleDeg: number;
+  dotColor: string;
+  fillColor: string;
+  noFill: boolean;
+}
+
 /**
  * Compute an expanded bounding box for hatch patterns.
  * The expansion ensures full coverage at any rotation angle.
@@ -129,6 +138,122 @@ export function createHatchGroup(
     line.setAttribute('stroke-linecap', 'butt');
     innerGroup.appendChild(line);
   }
+
+  return outerGroup;
+}
+
+/**
+ * Ensure defs element exists in SVG and return it.
+ */
+function ensureDefs(svgEl: SVGSVGElement): SVGDefsElement {
+  let defsEl = svgEl.querySelector('defs') as SVGDefsElement;
+  if (!defsEl) {
+    defsEl = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    svgEl.insertBefore(defsEl, svgEl.firstChild);
+  }
+  return defsEl;
+}
+
+/**
+ * Simple hash function for generating stable pattern IDs.
+ */
+function simpleHash(str: string): string {
+  let hash = 2166136261; // FNV-1a offset basis
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash += (hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+/**
+ * Get or create a dots pattern in the SVG defs.
+ * Returns the pattern ID for use in fill="url(#patternId)".
+ */
+function getOrCreateDotsPattern(svgEl: SVGSVGElement, params: DotsParams): string {
+  const safeSpacing = Math.max(0.5, params.spacing);
+  const safeRadius = Math.max(0.05, params.dotSize / 2);
+
+  // Create a stable key for this pattern configuration
+  const key = `dots_s${safeSpacing}_r${safeRadius}_c${params.dotColor}`;
+  const patternId = `p_${simpleHash(key)}`;
+
+  const defsEl = ensureDefs(svgEl);
+
+  // Check if pattern already exists
+  if (defsEl.querySelector(`#${patternId}`)) {
+    return patternId;
+  }
+
+  // Create new pattern
+  const patternEl = document.createElementNS('http://www.w3.org/2000/svg', 'pattern');
+  patternEl.id = patternId;
+  patternEl.setAttribute('patternUnits', 'userSpaceOnUse');
+  patternEl.setAttribute('x', '0');
+  patternEl.setAttribute('y', '0');
+  patternEl.setAttribute('width', safeSpacing.toString());
+  patternEl.setAttribute('height', safeSpacing.toString());
+
+  // Add a single circle at the center of each tile
+  const circleEl = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  circleEl.setAttribute('cx', (safeSpacing / 2).toString());
+  circleEl.setAttribute('cy', (safeSpacing / 2).toString());
+  circleEl.setAttribute('r', safeRadius.toString());
+  circleEl.setAttribute('fill', params.dotColor);
+
+  patternEl.appendChild(circleEl);
+  defsEl.appendChild(patternEl);
+
+  return patternId;
+}
+
+/**
+ * Create a dots pattern group with background fill and tiled pattern.
+ * Uses a single outer group with clip-path; rotation applied directly to rect elements.
+ */
+export function createDotsGroup(
+  svgEl: SVGSVGElement,
+  doc: Document,
+  params: DotsParams,
+  clipId: string,
+  shapeBbox: DOMRect
+): SVGGElement {
+  // Outer group: clipped to the shape
+  const outerGroup = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+  outerGroup.setAttribute('clip-path', `url(#${clipId})`);
+
+  // Compute coverage box in user space
+  const coverage = computeExpandedHatchBox(shapeBbox);
+
+  // Compute rotation transform for user-space bbox center
+  const cx = shapeBbox.x + shapeBbox.width / 2;
+  const cy = shapeBbox.y + shapeBbox.height / 2;
+  const rotateTransform = `rotate(${params.angleDeg}, ${cx}, ${cy})`;
+
+  // Add background fill if enabled - using coverage box in user space
+  if (!params.noFill) {
+    const backgroundRect = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    backgroundRect.setAttribute('x', coverage.x.toString());
+    backgroundRect.setAttribute('y', coverage.y.toString());
+    backgroundRect.setAttribute('width', coverage.width.toString());
+    backgroundRect.setAttribute('height', coverage.height.toString());
+    backgroundRect.setAttribute('fill', params.fillColor);
+    backgroundRect.setAttribute('transform', rotateTransform);
+    outerGroup.appendChild(backgroundRect);
+  }
+
+  // Get or create the dots pattern
+  const patternId = getOrCreateDotsPattern(svgEl, params);
+
+  // Create a single rect filled with the pattern
+  const dotsRect = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  dotsRect.setAttribute('x', coverage.x.toString());
+  dotsRect.setAttribute('y', coverage.y.toString());
+  dotsRect.setAttribute('width', coverage.width.toString());
+  dotsRect.setAttribute('height', coverage.height.toString());
+  dotsRect.setAttribute('fill', `url(#${patternId})`);
+  dotsRect.setAttribute('transform', rotateTransform);
+  outerGroup.appendChild(dotsRect);
 
   return outerGroup;
 }
