@@ -63,7 +63,7 @@ export type Action =
 function getDefaultSelectionParams(type: SelectionNode['type']): SelectionNode['params'] {
   switch (type) {
     case 'random':
-      return { percent: 50, seed: Math.floor(Math.random() * 10000) };
+      return { percent: 3, seed: Math.floor(Math.random() * 10000) };
     case 'box':
       return { rect: null };
     case 'polygon':
@@ -104,7 +104,7 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
     }
     case 'hatch':
       return {
-        spacing: 12,
+        spacing: 30,
         lineWidth: 2,
         angleDeg: 45,
         strokeColor: '#000000',
@@ -113,12 +113,12 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
       };
     case 'dots':
       return {
-        spacing: 10,
-        dotSize: 4,
-        angleDeg: 0,
+        spacing: 30,
+        dotSize: 5,
+        angleDeg: 45,
         dotColor: '#000000',
         fillColor: '#ffffff',
-        noFill: false
+        noFill: true
       };
     default:
       return {};
@@ -137,16 +137,12 @@ export function createDefaultState(): DocumentState {
     layers: [
       {
         id: 'layer-1',
-        name: 'Layer 1',
+        name: 'Layer1',
         enabled: true,
         selections: [{
           type: 'random',
-          enabled: false,
-          params: { percent: 10, seed: 12345 }
-        }, {
-          type: 'sizePercentile',
           enabled: true,
-          params: { lowerPct: 0, upperPct: 10 }
+          params: { percent: 3, seed: 12345 }
         }],
         process: {
           type: 'fillSolid',
@@ -191,10 +187,21 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
       newExpandedKeys[action.payload] = isExpanding;
 
-      // If expanding a main layer, also expand its subsections
+      // If expanding a main layer, also expand its subsections and all sub-subsections
       if (isExpanding && action.payload.startsWith('layer:') && action.payload.split(':').length === 2) {
-        newExpandedKeys[action.payload + ':selections'] = true;
-        newExpandedKeys[action.payload + ':process'] = true;
+        const layerId = action.payload.split(':')[1];
+        const layer = state.layers.find(l => l.id === layerId);
+
+        if (layer) {
+          // Expand selections section and all individual selection nodes
+          newExpandedKeys[action.payload + ':selections'] = true;
+          layer.selections.forEach((_, index) => {
+            newExpandedKeys[`${action.payload}:selection:${index}`] = true;
+          });
+
+          // Expand process section
+          newExpandedKeys[action.payload + ':process'] = true;
+        }
       }
       return {
         ...state,
@@ -231,12 +238,12 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
       const newLayer: Layer = {
         id: newLayerId,
-        name: `Layer ${state.layers.length + 1}`,
+        name: makeLayerName(getNextLayerIndex(state.layers)),
         enabled: true,
         selections: [{
           type: 'random',
           enabled: true,
-          params: { percent: 10, seed: randomSeed }
+          params: { percent: 3, seed: randomSeed }
         }],
         process: { type: 'fillSolid', params: { color: randomColor } },
       };
@@ -257,6 +264,7 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
             ...collapsedKeys,
             [`layer:${newLayerId}`]: true,
             [`layer:${newLayerId}:selections`]: true,
+            [`layer:${newLayerId}:selection:0`]: true, // Expand the default random selection
             [`layer:${newLayerId}:process`]: true,
           },
         },
@@ -276,11 +284,13 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
       const layerIndex = state.layers.findIndex(layer => layer.id === action.payload.layerId);
       const duplicatedLayer: Layer = {
         id: `layer-${Date.now()}`,
-        name: `${layerToDuplicate.name} Copy`,
+        name: makeLayerName(getNextLayerIndex(state.layers)),
         enabled: layerToDuplicate.enabled,
         selections: layerToDuplicate.selections.map(sel => ({ ...sel })) as SelectionNode[],
         process: { ...layerToDuplicate.process } as ProcessNode,
       };
+
+      const duplicatedLayerId = duplicatedLayer.id;
 
       return {
         ...state,
@@ -289,6 +299,20 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
           duplicatedLayer,
           ...state.layers.slice(layerIndex + 1),
         ],
+        ui: {
+          ...state.ui,
+          expandedKeys: {
+            ...state.ui.expandedKeys,
+            [`layer:${duplicatedLayerId}`]: true,
+            [`layer:${duplicatedLayerId}:selections`]: true,
+            // Expand all selection nodes in the duplicated layer
+            ...duplicatedLayer.selections.reduce((acc, _, index) => {
+              acc[`layer:${duplicatedLayerId}:selection:${index}`] = true;
+              return acc;
+            }, {} as Record<string, boolean>),
+            [`layer:${duplicatedLayerId}:process`]: true,
+          },
+        },
       } as DocumentState;
 
     case 'RENAME_LAYER':
@@ -467,6 +491,34 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
     default:
       return state;
   }
+}
+
+// Helper functions for layer naming
+export function getNextLayerIndex(layers: Layer[]): number {
+  const usedIndices = new Set<number>();
+
+  // Extract indices from existing layer names that match "Layer{n}"
+  for (const layer of layers) {
+    const match = layer.name.match(/^Layer(\d+)$/i);
+    if (match) {
+      const index = parseInt(match[1], 10);
+      if (!isNaN(index) && index > 0) {
+        usedIndices.add(index);
+      }
+    }
+  }
+
+  // Find the smallest unused positive integer
+  let index = 1;
+  while (usedIndices.has(index)) {
+    index++;
+  }
+
+  return index;
+}
+
+export function makeLayerName(index: number): string {
+  return `Layer${index}`;
 }
 
 export function serializeDocument(state: DocumentState): string {

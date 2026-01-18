@@ -244,6 +244,77 @@ function renderLayersNode(state: DocumentState, dispatch: (action: Action) => vo
   return node;
 }
 
+function renderLayerThumbnail(layer: Layer): HTMLElement {
+  const thumbnail = document.createElement('div');
+  thumbnail.className = 'layer-thumb';
+
+  const process = layer.process;
+
+  switch (process.type) {
+    case 'fillSolid':
+      thumbnail.style.backgroundColor = process.params.color;
+      break;
+
+    case 'fillVariations':
+      const colors = [process.params.c1, process.params.c2, process.params.c3, process.params.c4]
+        .filter(color => color !== null);
+      if (colors.length >= 2) {
+        const stops = colors.map((color, i) =>
+          `${color} ${(i / (colors.length - 1)) * 100}%`
+        );
+        thumbnail.style.background = `linear-gradient(to right, ${stops.join(', ')})`;
+      } else {
+        thumbnail.style.backgroundColor = '#ddd';
+      }
+      break;
+
+    case 'fillFromImage':
+      if (process.params.imageDataUrl) {
+        thumbnail.style.backgroundImage = `url(${process.params.imageDataUrl})`;
+        thumbnail.style.backgroundSize = '100% 100%';
+        thumbnail.style.backgroundRepeat = 'no-repeat';
+      } else {
+        thumbnail.style.backgroundColor = '#ddd';
+      }
+      break;
+
+    case 'hatch':
+      const params = process.params;
+      if (!params.noFill) {
+        thumbnail.style.backgroundColor = params.fillColor;
+      }
+      // Approximate hatch lines using CSS repeating-linear-gradient
+      // Scale down spacing for thumbnail to show more lines
+      const angle = params.angleDeg;
+      const lineWidth = Math.max(0.5, params.lineWidth / 4); // scale down for thumbnail
+      const spacing = Math.max(1, params.spacing / 4); // scale down for thumbnail
+      thumbnail.style.backgroundImage = `repeating-linear-gradient(${angle}deg, ${params.strokeColor} 0, ${params.strokeColor} ${lineWidth}px, transparent ${lineWidth}px, transparent ${spacing}px)`;
+      break;
+
+    case 'dots':
+      const dotsParams = process.params;
+      if (!dotsParams.noFill) {
+        thumbnail.style.backgroundColor = dotsParams.fillColor;
+      }
+      // Approximate dots using radial-gradient pattern
+      // Scale down values for thumbnail to show more dots
+      const dotRadius = Math.max(0.5, dotsParams.dotSize / 8); // scale down for thumbnail
+      const dotSpacing = Math.max(2, dotsParams.spacing / 4); // scale down for thumbnail
+      thumbnail.style.backgroundImage = `radial-gradient(circle, ${dotsParams.dotColor} 0, ${dotsParams.dotColor} ${dotRadius}px, transparent ${dotRadius + 0.5}px)`;
+      thumbnail.style.backgroundSize = `${dotSpacing}px ${dotSpacing}px`;
+      break;
+
+    default:
+      // Neutral placeholder with subtle diagonal stripes
+      thumbnail.style.backgroundColor = '#ddd';
+      thumbnail.style.backgroundImage = `linear-gradient(45deg, rgba(0,0,0,0.1) 25%, transparent 25%, transparent 75%, rgba(0,0,0,0.1) 75%)`;
+      thumbnail.style.backgroundSize = '8px 8px';
+      break;
+  }
+
+  return thumbnail;
+}
+
 function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
   const node = createTreeNode('', `layer:${layer.id}`, 1, state.ui.expandedKeys[`layer:${layer.id}`]);
   const header = node.querySelector('.tree-node-header')!;
@@ -253,6 +324,17 @@ function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: 
   const controlsDiv = document.createElement('div');
   controlsDiv.className = 'tree-node-controls';
 
+  // Layer thumbnail
+  const thumbnail = renderLayerThumbnail(layer);
+  controlsDiv.appendChild(thumbnail);
+
+  // Layer name (plain text, not editable)
+  const nameSpan = document.createElement('span');
+  nameSpan.className = 'layer-name';
+  nameSpan.textContent = layer.name;
+  controlsDiv.appendChild(nameSpan);
+
+  // Visibility toggle
   const enabledCheckbox = document.createElement('input');
   enabledCheckbox.type = 'checkbox';
   enabledCheckbox.checked = layer.enabled;
@@ -267,38 +349,6 @@ function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: 
     });
   });
   controlsDiv.appendChild(enabledCheckbox);
-
-  // Layer name input
-  const nameInput = document.createElement('input');
-  nameInput.type = 'text';
-  nameInput.value = layer.name;
-  nameInput.className = 'tree-input tree-input-inline';
-  nameInput.addEventListener('change', (e) => {
-    e.stopPropagation();
-    const newName = (e.target as HTMLInputElement).value.trim();
-    if (newName && newName !== layer.name) {
-      dispatch({
-        type: 'RENAME_LAYER',
-        payload: { layerId: layer.id, name: newName }
-      });
-    }
-  });
-  nameInput.addEventListener('keydown', (e) => {
-    e.stopPropagation();
-    if (e.key === 'Enter') {
-      const newName = (e.target as HTMLInputElement).value.trim();
-      if (newName && newName !== layer.name) {
-        dispatch({
-          type: 'RENAME_LAYER',
-          payload: { layerId: layer.id, name: newName }
-        });
-      }
-    }
-  });
-  nameInput.addEventListener('click', (e) => {
-    e.stopPropagation();
-  });
-  controlsDiv.appendChild(nameInput);
 
   // Action buttons
   const actionsDiv = document.createElement('div');
@@ -387,7 +437,6 @@ function renderSelectionsContainer(layer: Layer, state: DocumentState, dispatch:
     const selectionTypes = [
       { value: 'random', label: 'Random' },
       { value: 'box', label: 'Box' },
-      { value: 'polygon', label: 'Polygon' },
       { value: 'sizePercentile', label: 'Size (percentile)' }
     ];
 
@@ -399,7 +448,7 @@ function renderSelectionsContainer(layer: Layer, state: DocumentState, dispatch:
         cursor: pointer;
         border-bottom: 1px solid #eee;
       `;
-      option.style.borderBottom = type.value === 'polygon' ? 'none' : '1px solid #eee';
+      option.style.borderBottom = type.value === 'sizePercentile' ? 'none' : '1px solid #eee';
 
       option.addEventListener('mouseenter', () => {
         option.style.backgroundColor = '#f5f5f5';
@@ -493,13 +542,6 @@ function renderSelectionNode(layerId: string, selection: SelectionNode, index: n
       break;
     case 'sizePercentile':
       renderSizePercentileSelectionParams(content as HTMLElement, layerId, index, selection, dispatch);
-      break;
-    case 'polygon':
-      // TODO: Phase 5 - polygon selection logic
-      const placeholder = document.createElement('div');
-      placeholder.className = 'selection-params';
-      placeholder.textContent = `${selection.type} selection (not implemented in Phase 5)`;
-      content.appendChild(placeholder);
       break;
   }
 
@@ -1104,7 +1146,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   const typeSelect = document.createElement('select');
   typeSelect.className = 'tree-select';
-  const processTypes = ['none', 'fillSolid', 'stroke', 'fillGradient', 'fillFromImage', 'fillFromPalette', 'fillVariations', 'hatch', 'dots'];
+  const processTypes = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots'];
   processTypes.forEach(type => {
     const option = document.createElement('option');
     option.value = type;
