@@ -1,9 +1,10 @@
 // SVG processing engine for Phase 4
 
-import type { DocumentState, ProcessNode } from './state.ts';
+import type { DocumentState, ProcessNode, BlendMode } from './state.ts';
+import { blend, lerpRGB, toHex } from './blend.ts';
 import { applySelectionNodes } from './selection';
 import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage } from './imageSampling';
-import { parseHexColor, sampleGradientAt, hashToUnitFloat } from './color';
+import { parseHexColor } from './color';
 import { createClipPathForShape, createHatchGroup, createDotsGroup } from './patternGeometry';
 
 const SHAPE_ELEMENTS = ['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line'];
@@ -85,6 +86,11 @@ export function applyLayersToSvg(
   // Collect all shapes with their stable IDs
   const { shapes: allShapes, shapeIds } = collectShapes(svgElement);
 
+  // Initialize current fill colors for each shape (start with white)
+  const currentFillColors: { r: number; g: number; b: number }[] = new Array(allShapes.length).fill(null).map(() => ({
+    r: 1, g: 1, b: 1  // White in 0-1 range
+  }));
+
   // Process layers from bottom to top: bottom layers first, top layers last (top wins)
   // state.layers[0] is the top layer (most visible), so process it last
   const layerStats: { layerId: string; enabled: boolean; selectedCount: number }[] = [];
@@ -100,15 +106,28 @@ export function applyLayersToSvg(
 
     if (isEnabled) {
       // Phase 4: Apply selection logic to get which shapes this layer should process
-      const selectionMask = applySelectionNodes(allShapes, shapeIds, previousTouchedMask, layer.selections);
+      // For blending, we want layers to be able to process shapes regardless of previous layers
+      // So we pass an empty touched mask to allow all selected shapes to be processed
+      const blendTouchedMask = new Array(allShapes.length).fill(false);
+      const selectionMask = applySelectionNodes(allShapes, shapeIds, blendTouchedMask, layer.selections);
       selectedCount = selectionMask.filter(Boolean).length;
 
       // Get the selected shapes based on the mask
       const selectedShapes = allShapes.filter((_, index) => selectionMask[index]);
 
       // Apply the process only to selected shapes
-      console.log(`Layer ${layer.id} (${layer.process.type}): selected ${selectedShapes.length} shapes for processing`);
-      const processingDeferred = applyProcessToShapes(selectedShapes, layer.process, svgElement, allShapes, layer.id, state.globals.randomization.imagePool, requestRender);
+      const processingDeferred = applyProcessToShapes(
+        selectedShapes,
+        layer.process,
+        svgElement,
+        allShapes,
+        layer.id,
+        state.globals.randomization.imagePool,
+        currentFillColors,
+        layer.blendMode,
+        layer.mix,
+        requestRender
+      );
 
       // Update touched mask: shapes that were selected AND had a process other than "none"
       // Skip if processing was deferred (async)
@@ -144,12 +163,6 @@ export function applyLayersToSvg(
 
   // Serialize the processed SVG
   const processedSvgText = serializeSvg(svgElement);
-  console.log('Processed SVG text length:', processedSvgText.length);
-  console.log('Processed SVG contains fill=', processedSvgText.includes('fill='));
-
-  // Check a sample of the SVG text
-  const fillMatches = processedSvgText.match(/fill="[^"]*"/g);
-  console.log('Fill attributes in SVG text:', fillMatches?.slice(0, 5));
 
   return {
     svgText: processedSvgText,
@@ -160,6 +173,114 @@ export function applyLayersToSvg(
   };
 }
 
+function getLayerFillColorForShape(
+  process: ProcessNode,
+  shapeIndex: number,
+  shape: SVGGraphicsElement,
+  svgElement: SVGSVGElement
+): { r: number; g: number; b: number } | null {
+  switch (process.type) {
+    case 'fillSolid':
+      return { r: parseInt(process.params.color.slice(1, 3), 16) / 255,
+               g: parseInt(process.params.color.slice(3, 5), 16) / 255,
+               b: parseInt(process.params.color.slice(5, 7), 16) / 255 };
+
+    case 'fillVariations':
+      // For now, use a simple approach - could be enhanced to use the actual variation logic
+      let seed = process.params.seed + shapeIndex;
+      const rng = () => {
+        let t = seed += 0x6D2B79F5;
+        t = Math.imul(t ^ t >>> 15, t | 1);
+        t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+
+      // Randomly select one of the defined colors
+      const availableColors = [];
+      if (process.params.c1) availableColors.push(process.params.c1);
+      if (process.params.c2) availableColors.push(process.params.c2);
+      if (process.params.c3) availableColors.push(process.params.c3);
+      if (process.params.c4) availableColors.push(process.params.c4);
+
+      if (availableColors.length > 0) {
+        const selectedColor = availableColors[Math.floor(rng() * availableColors.length)];
+        return { r: parseInt(selectedColor.slice(1, 3), 16) / 255,
+                 g: parseInt(selectedColor.slice(3, 5), 16) / 255,
+                 b: parseInt(selectedColor.slice(5, 7), 16) / 255 };
+      }
+      break;
+
+    case 'fillFromImage':
+      if (process.params.imageDataUrl) {
+        // Sample the image at the shape's position
+        const cachedImage = getCachedImage(process.params.imageDataUrl);
+        if (cachedImage) {
+          try {
+            // Get SVG bounds for sampling
+            const svgBounds = getSvgUserBounds(svgElement, [shape]);
+
+            // Temporarily attach shape to DOM to get proper bbox
+            const originalParent = shape.parentNode;
+            const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+            const bboxContainer = document.createElement('div');
+            bboxContainer.style.cssText = 'position: absolute; left: -10000px; top: -10000px; width: 0; height: 0; overflow: hidden;';
+            document.body.appendChild(bboxContainer);
+            bboxContainer.appendChild(tempSvg);
+
+            // Copy viewBox from original SVG
+            const originalViewBox = svgElement.getAttribute('viewBox');
+            if (originalViewBox) {
+              tempSvg.setAttribute('viewBox', originalViewBox);
+            }
+
+            tempSvg.appendChild(shape);
+            const bbox = shape.getBBox();
+            const center = {
+              x: bbox.x + bbox.width / 2,
+              y: bbox.y + bbox.height / 2
+            };
+
+            // Restore original parent
+            if (originalParent) {
+              originalParent.appendChild(shape);
+            } else {
+              tempSvg.removeChild(shape);
+            }
+
+            // Clean up
+            bboxContainer.removeChild(tempSvg);
+            document.body.removeChild(bboxContainer);
+
+            // Sample color from image
+            const hexColor = sampleColorAtPoint(center, svgBounds, cachedImage);
+            const color = parseHexColor(hexColor);
+            if (color) {
+              return {
+                r: color.r / 255,
+                g: color.g / 255,
+                b: color.b / 255
+              };
+            }
+          } catch (error) {
+            console.error('Error sampling image for fillFromImage:', error);
+            return { r: 0.5, g: 0.5, b: 0.5 }; // fallback to gray
+          }
+        }
+      }
+      break;
+
+    // hatch and dots use patterns, not simple fills, so return null to skip blending
+    case 'hatch':
+    case 'dots':
+      return null;
+
+    default:
+      return null;
+  }
+
+  return null;
+}
+
 function applyProcessToShapes(
   shapes: SVGGraphicsElement[],
   process: ProcessNode,
@@ -167,20 +288,55 @@ function applyProcessToShapes(
   allShapes: SVGGraphicsElement[],
   layerId: string,
   imagePool: File[],
+  currentFillColors: { r: number; g: number; b: number }[],
+  blendMode: BlendMode,
+  mix: number,
   requestRender?: () => void
 ): boolean { // Returns true if processing was deferred (async)
+  // Blend functions are imported at the top of the file
+
+  // Get layer fill colors for each shape without applying them yet
+  const layerFillColors: ({ r: number; g: number; b: number } | null)[] = new Array(allShapes.length).fill(null);
+
+  for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
+    const shape = allShapes[shapeIndex];
+    if (!shapes.includes(shape)) continue; // Only process selected shapes
+
+    const layerRGB = getLayerFillColorForShape(process, shapeIndex, allShapes[shapeIndex], svgElement);
+    if (layerRGB) {
+      layerFillColors[shapeIndex] = layerRGB;
+    }
+  }
+
+  // Apply blending to current fill colors
+  for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
+    const layerRGB = layerFillColors[shapeIndex];
+    if (!layerRGB) continue; // Skip if this layer doesn't produce a fill for this shape
+
+    const baseRGB = currentFillColors[shapeIndex];
+
+    // Apply blend mode
+    const blendedRGB = blend(blendMode, baseRGB, layerRGB);
+
+    // Apply mix
+    const finalRGB = lerpRGB(baseRGB, blendedRGB, mix);
+
+    // Update current fill color
+    currentFillColors[shapeIndex] = finalRGB;
+
+    // Apply to the shape element
+    const shape = allShapes[shapeIndex];
+    const hexColor = toHex(finalRGB);
+    shape.setAttribute('fill', hexColor);
+  }
+
   switch (process.type) {
     case 'none':
       // Do nothing
       break;
 
     case 'fillSolid':
-      // Set fill attribute, don't remove stroke
-      console.log('fillSolid processing', shapes.length, 'shapes with color', process.params.color);
-      shapes.forEach((shape, i) => {
-        shape.setAttribute('fill', process.params.color);
-        if (i < 3) console.log(`fillSolid shape ${i} set to`, process.params.color);
-      });
+      // Fill colors are now handled by blending logic above
       break;
 
     case 'stroke':
@@ -267,34 +423,8 @@ function applyProcessToShapes(
           }
           bboxContainer.appendChild(tempSvg);
 
-          shapes.forEach((shape, index) => {
-            if (index < 3) console.log(`fillFromImage processing shape ${index}, original fill:`, shape.getAttribute('fill'));
-
-            // Temporarily attach shape to get proper bbox
-            const originalParent = shape.parentNode;
-            tempSvg.appendChild(shape);
-
-            const bbox = shape.getBBox();
-
-            const center = {
-              x: bbox.x + bbox.width / 2,
-              y: bbox.y + bbox.height / 2
-            };
-
-            // Restore original parent
-            if (originalParent) {
-              originalParent.appendChild(shape);
-            } else {
-              tempSvg.removeChild(shape);
-            }
-
-            // Sample color from image
-            const color = sampleColorAtPoint(center, svgBounds, cachedImage);
-
-            // Set fill the same way as fillSolid
-            shape.setAttribute('fill', color);
-            if (index < 3) console.log(`Shape ${index} fill set to:`, color, 'final fill attr:', shape.getAttribute('fill'));
-          });
+          // Fill colors are now handled by blending logic above
+          break;
 
           // Clean up
           bboxContainer.removeChild(tempSvg);
@@ -346,23 +476,8 @@ function applyProcessToShapes(
       const params = process.params as { seed: number; c1: string; c2: string; c3: string | null; c4: string | null };
       console.log('fillVariations: applying with', definedColors.length, 'colors, seed:', params.seed);
 
-      shapes.forEach((shape, index) => {
-        // Get shape ID for deterministic sampling
-        // Use multiple attributes to create more diverse identifiers
-        const shapeId = shape.getAttribute('data-shape-id') ||
-                        shape.getAttribute('id') ||
-                        `${shape.tagName}-${index}-${shape.getAttribute('cx') || ''}-${shape.getAttribute('cy') || ''}-${shape.getAttribute('x') || ''}-${shape.getAttribute('y') || ''}`;
-
-        // Generate deterministic t value with more entropy
-        const hashStr = `${params.seed}:${shapeId}:${index}`;
-        const t = hashToUnitFloat(hashStr);
-
-        // Sample gradient color
-        const color = sampleGradientAt(t, definedColors);
-
-        // Set fill
-        shape.setAttribute('fill', color);
-      });
+      // Fill colors are now handled by blending logic above
+      break;
       break;
 
     case 'hatch':

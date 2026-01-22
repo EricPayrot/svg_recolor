@@ -1,6 +1,6 @@
 // DOM creation, rendering, and event handling for SVG Recolor app
 
-import type { DocumentState, Action, Layer, SelectionNode, ProcessNode } from './state.ts';
+import type { DocumentState, Action, Layer, SelectionNode, ProcessNode, BlendMode } from './state.ts';
 import { processSvgImport, readFileAsText, type SvgStats } from './svg.ts';
 import type { ProcessingStats } from './engine.ts';
 
@@ -1277,6 +1277,61 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
   header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: `layer:${layer.id}:process` }));
 
   const content = node.querySelector('.tree-node-content')!;
+
+  // Blend mode controls at the top
+  const blendRow = document.createElement('div');
+  blendRow.className = 'parameter-row';
+
+  const blendLabel = document.createElement('label');
+  blendLabel.textContent = 'Blend:';
+  blendLabel.className = 'tree-label';
+  blendRow.appendChild(blendLabel);
+
+  const blendSelect = document.createElement('select');
+  blendSelect.className = 'tree-select';
+  const blendModes = [
+    'normal', 'darken', 'multiply', 'colorBurn', 'linearBurn',
+    'lighten', 'screen', 'colorDodge', 'linearDodge', 'overlay',
+    'softLight', 'hardLight', 'vividLight', 'linearLight', 'pinLight',
+    'hardMix', 'difference', 'exclusion', 'subtract', 'divide'
+  ];
+  blendModes.forEach(mode => {
+    const option = document.createElement('option');
+    option.value = mode;
+    option.textContent = mode;
+    option.selected = layer.blendMode === mode;
+    blendSelect.appendChild(option);
+  });
+  blendSelect.addEventListener('change', (e) => {
+    dispatch({ type: 'SET_LAYER_BLEND_MODE', payload: { layerId: layer.id, blendMode: (e.target as HTMLSelectElement).value as BlendMode } });
+  });
+  blendRow.appendChild(blendSelect);
+  content.appendChild(blendRow);
+
+  // Mix control
+  const mixRow = document.createElement('div');
+  mixRow.className = 'parameter-row';
+
+  const mixLabel = document.createElement('label');
+  mixLabel.textContent = 'Mix:';
+  mixLabel.className = 'tree-label';
+  mixRow.appendChild(mixLabel);
+
+  const mixInput = document.createElement('input');
+  mixInput.type = 'number';
+  mixInput.min = '0';
+  mixInput.max = '1';
+  mixInput.step = '0.01';
+  mixInput.value = layer.mix.toString();
+  mixInput.className = 'tree-input';
+  mixInput.addEventListener('change', (e) => {
+    const value = parseFloat((e.target as HTMLInputElement).value);
+    if (!isNaN(value)) {
+      dispatch({ type: 'SET_LAYER_MIX', payload: { layerId: layer.id, mix: value } });
+    }
+  });
+  mixRow.appendChild(mixInput);
+  content.appendChild(mixRow);
 
   // Process type dropdown
   const typeRow = document.createElement('div');

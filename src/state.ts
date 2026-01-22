@@ -25,10 +25,34 @@ export interface DocumentState {
   };
 }
 
+export type BlendMode =
+  | 'normal'
+  | 'darken'
+  | 'multiply'
+  | 'colorBurn'
+  | 'linearBurn'
+  | 'lighten'
+  | 'screen'
+  | 'colorDodge'
+  | 'linearDodge'
+  | 'overlay'
+  | 'softLight'
+  | 'hardLight'
+  | 'vividLight'
+  | 'linearLight'
+  | 'pinLight'
+  | 'hardMix'
+  | 'difference'
+  | 'exclusion'
+  | 'subtract'
+  | 'divide';
+
 export interface Layer {
   id: string;
   name: string;
   enabled: boolean;
+  blendMode: BlendMode;
+  mix: number;
   selections: SelectionNode[];
   process: ProcessNode;
 }
@@ -70,6 +94,8 @@ export type Action =
   | { type: 'SET_SELECTION_PARAM'; payload: { layerId: string; selectionIndex: number; param: string; value: any } }
   | { type: 'SET_PROCESS_TYPE'; payload: { layerId: string; processType: ProcessNode['type'] } }
   | { type: 'SET_PROCESS_PARAM'; payload: { layerId: string; param: string; value: any } }
+  | { type: 'SET_LAYER_BLEND_MODE'; payload: { layerId: string; blendMode: BlendMode } }
+  | { type: 'SET_LAYER_MIX'; payload: { layerId: string; mix: number } }
   | { type: 'SET_RANDOMIZATION_SEED'; payload: { seed: number } }
   | { type: 'TOGGLE_RANDOMIZATION_FLAG'; payload: { flag: 'selections' | 'processType' | 'processColors' | 'processImage'; enabled: boolean } }
   | { type: 'ADD_RANDOMIZATION_IMAGES'; payload: { files: File[] } }
@@ -167,6 +193,8 @@ export function createDefaultState(): DocumentState {
         id: 'layer-1',
         name: 'Layer1',
         enabled: true,
+        blendMode: 'normal' as BlendMode,
+        mix: 1,
         selections: [{
           type: 'random',
           enabled: true,
@@ -271,6 +299,8 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         id: newLayerId,
         name: makeLayerName(getNextLayerIndex(state.layers)),
         enabled: true,
+        blendMode: 'normal' as BlendMode,
+        mix: 1,
         selections: [{
           type: 'random',
           enabled: true,
@@ -317,6 +347,8 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         id: `layer-${Date.now()}`,
         name: makeLayerName(getNextLayerIndex(state.layers)),
         enabled: layerToDuplicate.enabled,
+        blendMode: layerToDuplicate.blendMode,
+        mix: layerToDuplicate.mix,
         selections: layerToDuplicate.selections.map(sel => ({ ...sel })) as SelectionNode[],
         process: { ...layerToDuplicate.process } as ProcessNode,
       };
@@ -567,6 +599,27 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         },
       };
 
+    case 'SET_LAYER_BLEND_MODE':
+      return {
+        ...state,
+        layers: state.layers.map(layer =>
+          layer.id === action.payload.layerId
+            ? { ...layer, blendMode: action.payload.blendMode }
+            : layer
+        ),
+      };
+
+    case 'SET_LAYER_MIX':
+      const clampedMix = Math.max(0, Math.min(1, action.payload.mix));
+      return {
+        ...state,
+        layers: state.layers.map(layer =>
+          layer.id === action.payload.layerId
+            ? { ...layer, mix: clampedMix }
+            : layer
+        ),
+      };
+
     case 'RANDOMIZE_LAYERS': {
       let updatedState = state;
 
@@ -678,7 +731,6 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
           if (settings.enabled.processType) {
             const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots'];
             const newType = randomChoice(layerRng, allowedTypes) || 'fillSolid';
-            console.log('Randomization: Changing process type to', newType);
 
             // Set default params for the new type
             switch (newType) {
@@ -754,7 +806,6 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
           // Randomize fillFromImage if applicable and enabled
           if (settings.enabled.processImage && newProcess.type === 'fillFromImage') {
-            console.log('Randomization: Setting fillFromImage layer to load image on-demand');
             // For on-demand loading, we don't pre-select images during randomization
             // Instead, images will be randomly selected during SVG processing
             newProcess.params.imageDataUrl = null;
@@ -835,6 +886,15 @@ export function parseDocument(jsonText: string): DocumentState {
   // Backfill missing fields for older documents
   if (parsed.inputSvgFilename === undefined) {
     parsed.inputSvgFilename = null;
+  }
+
+  // Backfill blend fields for layers
+  if (parsed.layers) {
+    parsed.layers = parsed.layers.map((layer: any) => ({
+      blendMode: 'normal' as BlendMode,
+      mix: 1,
+      ...layer,
+    }));
   }
 
   if (!parsed.globals) {
