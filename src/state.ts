@@ -8,16 +8,20 @@ export interface DocumentState {
   globals: {
     globalStrokeWidth: number;
     palette: string[];
-    randomization: {
-      seed: number;
-      enabled: {
-        selections: boolean;
-        processType: boolean;
-        processColors: boolean;
-        processImage: boolean;
+      randomization: {
+        seed: number;
+        enabled: {
+          selections: boolean;
+          processType: boolean;
+          processColors: boolean;
+          processImage: boolean;
+          processPatterns: boolean;
+          blendMode: boolean;
+          blendMix: boolean;
+          patternParams: boolean;
+        };
+        imagePool: File[];
       };
-      imagePool: File[];
-    };
   };
   layers: Layer[];
   ui: {
@@ -68,6 +72,7 @@ export type ProcessNode =
   | { type: 'none'; params: {} }
   | { type: 'fillSolid'; params: { color: string } }
   | { type: 'stroke'; params: { width: number; color: string } }
+  | { type: 'gradient'; params: { color1: string; color2: string; angleDeg: number } }
   | { type: 'fillGradient'; params: { angleDeg: number; stops: { t: number; color: string }[] } }
   | { type: 'fillFromImage'; params: { imageDataUrl: string | null } }
   | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } }
@@ -97,7 +102,7 @@ export type Action =
   | { type: 'SET_LAYER_BLEND_MODE'; payload: { layerId: string; blendMode: BlendMode } }
   | { type: 'SET_LAYER_MIX'; payload: { layerId: string; mix: number } }
   | { type: 'SET_RANDOMIZATION_SEED'; payload: { seed: number } }
-  | { type: 'TOGGLE_RANDOMIZATION_FLAG'; payload: { flag: 'selections' | 'processType' | 'processColors' | 'processImage'; enabled: boolean } }
+  | { type: 'TOGGLE_RANDOMIZATION_FLAG'; payload: { flag: 'selections' | 'processType' | 'processColors' | 'processImage' | 'processPatterns' | 'blendMode' | 'blendMix' | 'patternParams'; enabled: boolean } }
   | { type: 'ADD_RANDOMIZATION_IMAGES'; payload: { files: File[] } }
   | { type: 'CLEAR_RANDOMIZATION_IMAGES'; payload: {} }
   | { type: 'RANDOMIZE_LAYERS'; payload: { scope: 'all' | { layerId: string }; generateNewSeed?: boolean } }
@@ -163,6 +168,12 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
         fillColor: '#ffffff',
         noFill: true
       };
+    case 'gradient':
+      return {
+        color1: '#ff0000',
+        color2: '#0000ff',
+        angleDeg: 0
+      };
     default:
       return {};
   }
@@ -184,6 +195,10 @@ export function createDefaultState(): DocumentState {
           processType: false,
           processColors: true,
           processImage: true,
+          processPatterns: false,
+          blendMode: false,
+          blendMix: false,
+          patternParams: false,
         },
         imagePool: [],
       },
@@ -729,7 +744,7 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
           // Randomize process type first if enabled
           if (settings.enabled.processType) {
-            const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots'];
+            const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots', 'gradient'];
             const newType = randomChoice(layerRng, allowedTypes) || 'fillSolid';
 
             // Set default params for the new type
@@ -772,6 +787,13 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                   noFill: true,
                 }};
                 break;
+              case 'gradient':
+                newProcess = { type: 'gradient', params: {
+                  color1: randomColor(layerRng),
+                  color2: randomColor(layerRng),
+                  angleDeg: 0,
+                }};
+                break;
               default:
                 // Keep existing process if type is not supported
                 break;
@@ -801,7 +823,54 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                 newProcess.params.dotColor = randomColor(layerRng);
                 newProcess.params.fillColor = randomColor(layerRng);
                 break;
+              case 'gradient':
+                newProcess.params.color1 = randomColor(layerRng);
+                newProcess.params.color2 = randomColor(layerRng);
+                break;
             }
+          }
+
+          // Randomize hatch/dots parameters if enabled
+          if (settings.enabled.processPatterns) {
+            switch (newProcess.type) {
+              case 'hatch':
+                newProcess.params.spacing = randomInt(layerRng, 10, 50);      // 10-50 pixels
+                newProcess.params.lineWidth = randomInt(layerRng, 1, 8);      // 1-8 pixels
+                newProcess.params.angleDeg = randomInt(layerRng, 0, 179);     // 0-179 degrees
+                break;
+              case 'dots':
+                newProcess.params.spacing = randomInt(layerRng, 8, 40);       // 8-40 pixels
+                newProcess.params.dotSize = randomInt(layerRng, 2, 12);       // 2-12 pixels
+                newProcess.params.angleDeg = randomInt(layerRng, 0, 179);     // 0-179 degrees
+                break;
+            }
+          }
+
+          // Randomize pattern parameters (angles for all types) if enabled
+          if (settings.enabled.patternParams) {
+            switch (newProcess.type) {
+              case 'hatch':
+              case 'dots':
+              case 'gradient':
+                newProcess.params.angleDeg = randomInt(layerRng, 0, 359);     // 0-359 degrees
+                break;
+            }
+          }
+
+          // Randomize blend mode if enabled
+          if (settings.enabled.blendMode) {
+            const blendModes: BlendMode[] = [
+              'normal', 'darken', 'multiply', 'colorBurn', 'linearBurn',
+              'lighten', 'screen', 'colorDodge', 'linearDodge', 'overlay',
+              'softLight', 'hardLight', 'vividLight', 'linearLight', 'pinLight',
+              'hardMix', 'difference', 'exclusion', 'subtract', 'divide'
+            ];
+            newLayer.blendMode = randomChoice(layerRng, blendModes) || 'normal';
+          }
+
+          // Randomize blend mix if enabled
+          if (settings.enabled.blendMix) {
+            newLayer.mix = randomInt(layerRng, 0, 100) / 100;  // 0.00 to 1.00
           }
 
           // Randomize fillFromImage if applicable and enabled
@@ -908,6 +977,10 @@ export function parseDocument(jsonText: string): DocumentState {
           processType: false,
           processColors: true,
           processImage: true,
+          processPatterns: false,
+          blendMode: false,
+          blendMix: false,
+          patternParams: false,
         },
         imagePool: [],
       },
@@ -921,6 +994,10 @@ export function parseDocument(jsonText: string): DocumentState {
           processType: false,
           processColors: true,
           processImage: true,
+          processPatterns: false,
+          blendMode: false,
+          blendMix: false,
+          patternParams: false,
         },
         imagePool: [],
       };

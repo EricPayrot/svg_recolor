@@ -290,6 +290,10 @@ function renderRandomizationNode(state: DocumentState, dispatch: (action: Action
     { key: 'processType' as const, label: 'Randomize process type' },
     { key: 'processColors' as const, label: 'Randomize process colors' },
     { key: 'processImage' as const, label: 'Randomize fillFromImage' },
+    { key: 'processPatterns' as const, label: 'Randomize hatch/dots parameters' },
+    { key: 'patternParams' as const, label: 'Randomize pattern parameters' },
+    { key: 'blendMode' as const, label: 'Randomize blend mode' },
+    { key: 'blendMix' as const, label: 'Randomize blend mix' },
   ];
 
   toggles.forEach(({ key, label }) => {
@@ -1344,7 +1348,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   const typeSelect = document.createElement('select');
   typeSelect.className = 'tree-select';
-  const processTypes = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots'];
+  const processTypes = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots', 'gradient'];
   processTypes.forEach(type => {
     const option = document.createElement('option');
     option.value = type;
@@ -2279,6 +2283,82 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
       fillColorRow.appendChild(fillColorButton);
       content.appendChild(fillColorRow);
     }
+  } else if (layer.process.type === 'gradient') {
+    const params = layer.process.params as { color1: string; color2: string; angleDeg: number };
+
+    // Color 1 input
+    const color1Row = document.createElement('div');
+    color1Row.className = 'parameter-row';
+
+    const color1Label = document.createElement('label');
+    color1Label.textContent = 'Color 1:';
+    color1Label.className = 'tree-label';
+    color1Row.appendChild(color1Label);
+
+    const color1Input = document.createElement('input');
+    color1Input.type = 'color';
+    color1Input.value = params.color1;
+    color1Input.className = 'tree-input';
+    color1Input.addEventListener('input', (e) => {
+      const value = (e.target as HTMLInputElement).value;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'color1', value }
+      });
+    });
+    color1Row.appendChild(color1Input);
+    content.appendChild(color1Row);
+
+    // Color 2 input
+    const color2Row = document.createElement('div');
+    color2Row.className = 'parameter-row';
+
+    const color2Label = document.createElement('label');
+    color2Label.textContent = 'Color 2:';
+    color2Label.className = 'tree-label';
+    color2Row.appendChild(color2Label);
+
+    const color2Input = document.createElement('input');
+    color2Input.type = 'color';
+    color2Input.value = params.color2;
+    color2Input.className = 'tree-input';
+    color2Input.addEventListener('input', (e) => {
+      const value = (e.target as HTMLInputElement).value;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'color2', value }
+      });
+    });
+    color2Row.appendChild(color2Input);
+    content.appendChild(color2Row);
+
+    // Angle input
+    const angleRow = document.createElement('div');
+    angleRow.className = 'parameter-row';
+
+    const angleLabel = document.createElement('label');
+    angleLabel.textContent = 'Angle:';
+    angleLabel.className = 'tree-label';
+    angleRow.appendChild(angleLabel);
+
+    const angleInput = document.createElement('input');
+    angleInput.type = 'number';
+    angleInput.min = '0';
+    angleInput.max = '360';
+    angleInput.step = '1';
+    angleInput.value = params.angleDeg.toString();
+    angleInput.className = 'tree-input';
+    angleInput.addEventListener('change', (e) => {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value >= 0 && value <= 360) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'angleDeg', value }
+        });
+      }
+    });
+    angleRow.appendChild(angleInput);
+    content.appendChild(angleRow);
   } else {
     // Placeholder parameter controls for other processes
     const paramsDiv = document.createElement('div');

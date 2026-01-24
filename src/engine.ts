@@ -173,6 +173,90 @@ export function applyLayersToSvg(
   };
 }
 
+function createGradient(
+  svgElement: SVGSVGElement,
+  gradId: string,
+  color1RGB: { r: number; g: number; b: number },
+  color2RGB: { r: number; g: number; b: number },
+  angleDeg: number,
+  shape: SVGGraphicsElement
+): void {
+  // Ensure defs element exists
+  let defs = svgElement.querySelector('defs');
+  if (!defs) {
+    defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+    svgElement.insertBefore(defs, svgElement.firstChild);
+  }
+
+  // Remove existing gradient with same id
+  const existingGrad = defs.querySelector(`#${gradId}`);
+  if (existingGrad) {
+    defs.removeChild(existingGrad);
+  }
+
+  // Get shape bounding box - need to temporarily attach to DOM for accurate bbox
+  const originalParent = shape.parentNode;
+  const tempSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const bboxContainer = document.createElement('div');
+  bboxContainer.style.cssText = 'position: absolute; left: -10000px; top: -10000px; width: 0; height: 0; overflow: hidden;';
+  document.body.appendChild(bboxContainer);
+  bboxContainer.appendChild(tempSvg);
+
+  // Copy viewBox from original SVG
+  const originalViewBox = svgElement.getAttribute('viewBox');
+  if (originalViewBox) {
+    tempSvg.setAttribute('viewBox', originalViewBox);
+  }
+
+  tempSvg.appendChild(shape);
+  const bbox = shape.getBBox();
+
+
+  // Restore original parent
+  if (originalParent) {
+    originalParent.appendChild(shape);
+  } else {
+    tempSvg.removeChild(shape);
+  }
+
+  // Clean up
+  bboxContainer.removeChild(tempSvg);
+  document.body.removeChild(bboxContainer);
+
+  // Center of bbox (for transform)
+  const cx = bbox.x + bbox.width / 2;
+  const cy = bbox.y + bbox.height / 2;
+
+  // Create linear gradient
+  const grad = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+  grad.setAttribute('id', gradId);
+  grad.setAttribute('gradientUnits', 'userSpaceOnUse');
+  grad.setAttribute('x1', bbox.x.toString());
+  grad.setAttribute('y1', (bbox.y + bbox.height / 2).toString());
+  grad.setAttribute('x2', (bbox.x + bbox.width).toString());
+  grad.setAttribute('y2', (bbox.y + bbox.height / 2).toString());
+
+  // Apply rotation transform to the gradient
+  if (angleDeg !== 0) {
+    const transform = `rotate(${angleDeg} ${cx} ${cy})`;
+    grad.setAttribute('gradientTransform', transform);
+  }
+
+  // Add stops
+  const stop1 = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
+  stop1.setAttribute('offset', '0%');
+  stop1.setAttribute('stop-color', toHex(color1RGB));
+  grad.appendChild(stop1);
+
+  const stop2 = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
+  stop2.setAttribute('offset', '100%');
+  stop2.setAttribute('stop-color', toHex(color2RGB));
+  grad.appendChild(stop2);
+
+
+  defs.appendChild(grad);
+}
+
 function getLayerFillColorForShape(
   process: ProcessNode,
   shapeIndex: number,
@@ -295,39 +379,81 @@ function applyProcessToShapes(
 ): boolean { // Returns true if processing was deferred (async)
   // Blend functions are imported at the top of the file
 
-  // Get layer fill colors for each shape without applying them yet
-  const layerFillColors: ({ r: number; g: number; b: number } | null)[] = new Array(allShapes.length).fill(null);
+  // Handle gradient process specially
+  if (process.type === 'gradient') {
+    // For gradient layers, apply blending to endpoints and create SVG gradient
+    for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
+      const shape = allShapes[shapeIndex];
+      if (!shapes.includes(shape)) continue; // Only process selected shapes
 
-  for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
-    const shape = allShapes[shapeIndex];
-    if (!shapes.includes(shape)) continue; // Only process selected shapes
+      const baseRGB = currentFillColors[shapeIndex];
 
-    const layerRGB = getLayerFillColorForShape(process, shapeIndex, allShapes[shapeIndex], svgElement);
-    if (layerRGB) {
-      layerFillColors[shapeIndex] = layerRGB;
+      // Get gradient colors and apply blending
+      const color1RGB = {
+        r: parseInt(process.params.color1.slice(1, 3), 16) / 255,
+        g: parseInt(process.params.color1.slice(3, 5), 16) / 255,
+        b: parseInt(process.params.color1.slice(5, 7), 16) / 255
+      };
+      const color2RGB = {
+        r: parseInt(process.params.color2.slice(1, 3), 16) / 255,
+        g: parseInt(process.params.color2.slice(3, 5), 16) / 255,
+        b: parseInt(process.params.color2.slice(5, 7), 16) / 255
+      };
+
+      // Apply blend mode to both endpoints
+      const blended1RGB = blend(blendMode, baseRGB, color1RGB);
+      const blended2RGB = blend(blendMode, baseRGB, color2RGB);
+
+      // Apply mix
+      const final1RGB = lerpRGB(baseRGB, blended1RGB, mix);
+      const final2RGB = lerpRGB(baseRGB, blended2RGB, mix);
+
+      // Create SVG gradient
+      const gradId = `grad-${layerId}-${shapeIndex}`;
+      createGradient(svgElement, gradId, final1RGB, final2RGB, process.params.angleDeg, shape);
+
+      // Set shape fill to gradient
+      shape.setAttribute('fill', `url(#${gradId})`);
+
+      // Update representative base color for subsequent layers (use color1)
+      currentFillColors[shapeIndex] = final1RGB;
     }
-  }
+  } else {
+    // Handle solid fills as before
+    // Get layer fill colors for each shape without applying them yet
+    const layerFillColors: ({ r: number; g: number; b: number } | null)[] = new Array(allShapes.length).fill(null);
 
-  // Apply blending to current fill colors
-  for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
-    const layerRGB = layerFillColors[shapeIndex];
-    if (!layerRGB) continue; // Skip if this layer doesn't produce a fill for this shape
+    for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
+      const shape = allShapes[shapeIndex];
+      if (!shapes.includes(shape)) continue; // Only process selected shapes
 
-    const baseRGB = currentFillColors[shapeIndex];
+      const layerRGB = getLayerFillColorForShape(process, shapeIndex, allShapes[shapeIndex], svgElement);
+      if (layerRGB) {
+        layerFillColors[shapeIndex] = layerRGB;
+      }
+    }
 
-    // Apply blend mode
-    const blendedRGB = blend(blendMode, baseRGB, layerRGB);
+    // Apply blending to current fill colors
+    for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
+      const layerRGB = layerFillColors[shapeIndex];
+      if (!layerRGB) continue; // Skip if this layer doesn't produce a fill for this shape
 
-    // Apply mix
-    const finalRGB = lerpRGB(baseRGB, blendedRGB, mix);
+      const baseRGB = currentFillColors[shapeIndex];
 
-    // Update current fill color
-    currentFillColors[shapeIndex] = finalRGB;
+      // Apply blend mode
+      const blendedRGB = blend(blendMode, baseRGB, layerRGB);
 
-    // Apply to the shape element
-    const shape = allShapes[shapeIndex];
-    const hexColor = toHex(finalRGB);
-    shape.setAttribute('fill', hexColor);
+      // Apply mix
+      const finalRGB = lerpRGB(baseRGB, blendedRGB, mix);
+
+      // Update current fill color
+      currentFillColors[shapeIndex] = finalRGB;
+
+      // Apply to the shape element
+      const shape = allShapes[shapeIndex];
+      const hexColor = toHex(finalRGB);
+      shape.setAttribute('fill', hexColor);
+    }
   }
 
   switch (process.type) {
