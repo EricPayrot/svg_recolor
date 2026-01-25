@@ -3,11 +3,29 @@
 import type { DocumentState, ProcessNode, BlendMode } from './state.ts';
 import { blend, lerpRGB, toHex } from './blend.ts';
 import { applySelectionNodes } from './selection';
-import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage } from './imageSampling';
+import { decodeImage, getSvgUserBounds, sampleColorAtPoint, getCachedImage, releaseCachedImage } from './imageSampling';
 import { parseHexColor } from './color';
 import { createClipPathForShape, createHatchGroup, createDotsGroup } from './patternGeometry';
 
 const SHAPE_ELEMENTS = ['path', 'rect', 'circle', 'ellipse', 'polygon', 'polyline', 'line'];
+
+const layerImageUrlByLayer = new Map<string, string>();
+
+function releaseLayerImage(layerId: string, currentUrl: string | null): void {
+  const previousUrl = layerImageUrlByLayer.get(layerId) || null;
+  if (previousUrl && previousUrl !== currentUrl) {
+    releaseCachedImage(previousUrl);
+    if (previousUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(previousUrl);
+    }
+  }
+
+  if (currentUrl) {
+    layerImageUrlByLayer.set(layerId, currentUrl);
+  } else {
+    layerImageUrlByLayer.delete(layerId);
+  }
+}
 
 export interface ProcessingStats {
   shapeCount: number;
@@ -123,6 +141,7 @@ export function applyLayersToSvg(
         allShapes,
         layer.id,
         state.globals.randomization.imagePool,
+        state.globals.palette,
         currentFillColors,
         layer.blendMode,
         layer.mix,
@@ -261,13 +280,23 @@ function getLayerFillColorForShape(
   process: ProcessNode,
   shapeIndex: number,
   shape: SVGGraphicsElement,
-  svgElement: SVGSVGElement
+  svgElement: SVGSVGElement,
+  palette: string[]
 ): { r: number; g: number; b: number } | null {
+  const getPaletteColor = (index: number): string => {
+    if (palette.length === 0) return '#000000';
+    const clamped = Math.max(0, Math.min(palette.length - 1, index));
+    return palette[clamped];
+  };
+
   switch (process.type) {
     case 'fillSolid':
-      return { r: parseInt(process.params.color.slice(1, 3), 16) / 255,
-               g: parseInt(process.params.color.slice(3, 5), 16) / 255,
-               b: parseInt(process.params.color.slice(5, 7), 16) / 255 };
+      const solidColor = process.params.usePalette
+        ? getPaletteColor(process.params.paletteIndex)
+        : process.params.color;
+      return { r: parseInt(solidColor.slice(1, 3), 16) / 255,
+               g: parseInt(solidColor.slice(3, 5), 16) / 255,
+               b: parseInt(solidColor.slice(5, 7), 16) / 255 };
 
     case 'fillVariations':
       // For now, use a simple approach - could be enhanced to use the actual variation logic
@@ -279,18 +308,50 @@ function getLayerFillColorForShape(
         return ((t ^ t >>> 14) >>> 0) / 4294967296;
       };
 
-      // Randomly select one of the defined colors
-      const availableColors = [];
-      if (process.params.c1) availableColors.push(process.params.c1);
-      if (process.params.c2) availableColors.push(process.params.c2);
-      if (process.params.c3) availableColors.push(process.params.c3);
-      if (process.params.c4) availableColors.push(process.params.c4);
+      const availableColors: { r: number; g: number; b: number }[] = [];
+      const toRgb = (hex: string | null): { r: number; g: number; b: number } | null => {
+        if (!hex) return null;
+        return {
+          r: parseInt(hex.slice(1, 3), 16) / 255,
+          g: parseInt(hex.slice(3, 5), 16) / 255,
+          b: parseInt(hex.slice(5, 7), 16) / 255,
+        };
+      };
+
+      if (process.params.usePalette) {
+        const colors = [
+          getPaletteColor(process.params.i1),
+          getPaletteColor(process.params.i2),
+          process.params.i3 !== null ? getPaletteColor(process.params.i3) : null,
+          process.params.i4 !== null ? getPaletteColor(process.params.i4) : null,
+        ];
+        colors.forEach(color => {
+          const rgb = toRgb(color);
+          if (rgb) availableColors.push(rgb);
+        });
+      } else {
+        const colors = [process.params.c1, process.params.c2, process.params.c3, process.params.c4];
+        colors.forEach(color => {
+          const rgb = toRgb(color);
+          if (rgb) availableColors.push(rgb);
+        });
+      }
 
       if (availableColors.length > 0) {
-        const selectedColor = availableColors[Math.floor(rng() * availableColors.length)];
-        return { r: parseInt(selectedColor.slice(1, 3), 16) / 255,
-                 g: parseInt(selectedColor.slice(3, 5), 16) / 255,
-                 b: parseInt(selectedColor.slice(5, 7), 16) / 255 };
+        if (availableColors.length === 1) {
+          return availableColors[0];
+        }
+
+        const t = rng() * (availableColors.length - 1);
+        const idx = Math.floor(t);
+        const frac = t - idx;
+        const c1 = availableColors[idx];
+        const c2 = availableColors[Math.min(idx + 1, availableColors.length - 1)];
+        return {
+          r: c1.r + (c2.r - c1.r) * frac,
+          g: c1.g + (c2.g - c1.g) * frac,
+          b: c1.b + (c2.b - c1.b) * frac,
+        };
       }
       break;
 
@@ -372,12 +433,19 @@ function applyProcessToShapes(
   allShapes: SVGGraphicsElement[],
   layerId: string,
   imagePool: File[],
+  palette: string[],
   currentFillColors: { r: number; g: number; b: number }[],
   blendMode: BlendMode,
   mix: number,
   requestRender?: () => void
 ): boolean { // Returns true if processing was deferred (async)
   // Blend functions are imported at the top of the file
+  if (process.type === 'fillFromImage') {
+    const params = process.params as { imageDataUrl: string | null };
+    releaseLayerImage(layerId, params.imageDataUrl);
+  } else {
+    releaseLayerImage(layerId, null);
+  }
 
   // Handle gradient process specially
   if (process.type === 'gradient') {
@@ -388,16 +456,29 @@ function applyProcessToShapes(
 
       const baseRGB = currentFillColors[shapeIndex];
 
+      const resolvePaletteColor = (index: number): string => {
+        if (palette.length === 0) return '#000000';
+        const clamped = Math.max(0, Math.min(palette.length - 1, index));
+        return palette[clamped];
+      };
+
+      const color1Hex = process.params.usePalette
+        ? resolvePaletteColor(process.params.color1Index)
+        : process.params.color1;
+      const color2Hex = process.params.usePalette
+        ? resolvePaletteColor(process.params.color2Index)
+        : process.params.color2;
+
       // Get gradient colors and apply blending
       const color1RGB = {
-        r: parseInt(process.params.color1.slice(1, 3), 16) / 255,
-        g: parseInt(process.params.color1.slice(3, 5), 16) / 255,
-        b: parseInt(process.params.color1.slice(5, 7), 16) / 255
+        r: parseInt(color1Hex.slice(1, 3), 16) / 255,
+        g: parseInt(color1Hex.slice(3, 5), 16) / 255,
+        b: parseInt(color1Hex.slice(5, 7), 16) / 255
       };
       const color2RGB = {
-        r: parseInt(process.params.color2.slice(1, 3), 16) / 255,
-        g: parseInt(process.params.color2.slice(3, 5), 16) / 255,
-        b: parseInt(process.params.color2.slice(5, 7), 16) / 255
+        r: parseInt(color2Hex.slice(1, 3), 16) / 255,
+        g: parseInt(color2Hex.slice(3, 5), 16) / 255,
+        b: parseInt(color2Hex.slice(5, 7), 16) / 255
       };
 
       // Apply blend mode to both endpoints
@@ -427,7 +508,7 @@ function applyProcessToShapes(
       const shape = allShapes[shapeIndex];
       if (!shapes.includes(shape)) continue; // Only process selected shapes
 
-      const layerRGB = getLayerFillColorForShape(process, shapeIndex, allShapes[shapeIndex], svgElement);
+      const layerRGB = getLayerFillColorForShape(process, shapeIndex, allShapes[shapeIndex], svgElement, palette);
       if (layerRGB) {
         layerFillColors[shapeIndex] = layerRGB;
       }
@@ -468,53 +549,56 @@ function applyProcessToShapes(
     case 'stroke':
       // Set stroke attributes, don't remove fill
       shapes.forEach(shape => {
-        shape.setAttribute('stroke', process.params.color);
+        const strokeColor = process.params.usePalette
+          ? palette[Math.max(0, Math.min(palette.length - 1, process.params.paletteIndex))] || '#000000'
+          : process.params.color;
+        shape.setAttribute('stroke', strokeColor);
         shape.setAttribute('stroke-width', process.params.width.toString());
       });
       break;
 
-    case 'fillFromImage':
-      console.log('Processing fillFromImage:', process.params, 'imagePool length:', imagePool.length);
+    case 'fillFromImage': {
+      const imageInfo = process.params.imageDataUrl
+        ? `${process.params.imageDataUrl.startsWith('blob:') ? 'blob' : 'data'}:${process.params.imageDataUrl.length}`
+        : 'none';
+      console.log('Processing fillFromImage:', { imageInfo, imagePoolLength: imagePool.length, imagePoolIndex: process.params.imagePoolIndex });
 
       if (!process.params.imageDataUrl) {
-        // Check if we have images available to randomly select from
-        if (imagePool.length > 0) {
-          // Randomly select an image and load it
-          const selectedIndex = Math.floor(Math.random() * imagePool.length);
-          const selectedFile = imagePool[selectedIndex];
+        if (process.params.imageLoading) {
+          return true;
+        }
 
-          try {
-            console.log('fillFromImage: starting async image loading');
+        if (process.params.imagePoolIndex === null || process.params.imagePoolIndex === undefined) {
+          console.log('Skipping fillFromImage: no image selected for this layer');
+          break;
+        }
 
-            // Load the image asynchronously
-            const reader = new FileReader();
-            reader.onload = (e) => {
-              const dataUrl = e.target?.result as string;
-              if (dataUrl) {
-                process.params.imageDataUrl = dataUrl;
-                console.log('fillFromImage: image loaded successfully, requesting re-render');
-                // Request re-processing with the loaded image
-                if (requestRender) {
-                  requestRender();
-                }
-              }
-            };
-            reader.onerror = () => {
-              console.error('Failed to load randomly selected image');
-              process.params.imageDataUrl = null;
-              if (requestRender) {
-                requestRender();
-              }
-            };
-            reader.readAsDataURL(selectedFile);
+        const selectedFile = imagePool[process.params.imagePoolIndex];
+        if (!selectedFile) {
+          console.log('Skipping fillFromImage: selected image not found in pool');
+          process.params.imagePoolIndex = null;
+          break;
+        }
 
-            // Return true to indicate processing is deferred
+        try {
+          process.params.imageLoading = true;
+          const loadToken = process.params.imageLoadToken;
+          const loadIndex = process.params.imagePoolIndex;
+          const objectUrl = URL.createObjectURL(selectedFile);
+          if (process.params.imageLoadToken === loadToken && process.params.imagePoolIndex === loadIndex) {
+            process.params.imageDataUrl = objectUrl;
+            process.params.imageLoading = false;
+            console.log('fillFromImage: image selected, requesting re-render');
+            if (requestRender) {
+              requestRender();
+            }
             return true;
-          } catch (error) {
-            console.error('Error setting up image loading:', error);
+          } else {
+            URL.revokeObjectURL(objectUrl);
           }
-        } else {
-          console.log('Skipping fillFromImage: no images available in pool');
+        } catch (error) {
+          console.error('Error selecting image:', error);
+          process.params.imageLoading = false;
         }
         break;
       }
@@ -550,8 +634,6 @@ function applyProcessToShapes(
           bboxContainer.appendChild(tempSvg);
 
           // Fill colors are now handled by blending logic above
-          break;
-
           // Clean up
           bboxContainer.removeChild(tempSvg);
           document.body.removeChild(bboxContainer);
@@ -578,6 +660,7 @@ function applyProcessToShapes(
         return true;
       }
       break;
+    }
 
     case 'fillVariations':
       // Collect defined colors
@@ -608,6 +691,13 @@ function applyProcessToShapes(
 
     case 'hatch':
       console.log('Applying hatch to', shapes.length, 'shapes');
+      const hatchParams = process.params.usePalette
+        ? {
+            ...process.params,
+            strokeColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.strokePaletteIndex))] || '#000000',
+            fillColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff',
+          }
+        : process.params;
 
       // Create a temporary container for bbox calculations
       const hatchBboxContainer = document.createElement('div');
@@ -662,7 +752,7 @@ function applyProcessToShapes(
 
         // Create hatch group positioned at the bounding box coordinates
         // Since both shape and hatch group inherit the same ancestor transforms,
-        const hatchGroup = createHatchGroup(document, process.params as any, clipId, bbox);
+        const hatchGroup = createHatchGroup(document, hatchParams as any, clipId, bbox);
 
         // Insert the hatch group immediately after the shape
         const parent = shape.parentNode;
@@ -680,6 +770,13 @@ function applyProcessToShapes(
 
     case 'dots':
       console.log('Applying dots to', shapes.length, 'shapes');
+      const dotsParams = process.params.usePalette
+        ? {
+            ...process.params,
+            dotColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.dotPaletteIndex))] || '#000000',
+            fillColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff',
+          }
+        : process.params;
 
       // Create a temporary container for bbox calculations
       const dotsBboxContainer = document.createElement('div');
@@ -732,7 +829,7 @@ function applyProcessToShapes(
 
         // Create dots group positioned at the bounding box coordinates
         // Since both shape and dots group inherit the same ancestor transforms,
-        const dotsGroup = createDotsGroup(svgElement, document, process.params as any, clipId, bbox);
+        const dotsGroup = createDotsGroup(svgElement, document, dotsParams as any, clipId, bbox);
 
         // Insert the dots group immediately after the shape
         const parent = shape.parentNode;

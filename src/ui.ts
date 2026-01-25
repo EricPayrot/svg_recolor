@@ -124,6 +124,234 @@ export function renderSvgViewer(processedSvgText: string | null, dispatch: (acti
   }
 }
 
+function createPaletteSwatchButton(
+  color: string,
+  onClick: () => void
+): HTMLButtonElement {
+  const swatch = document.createElement('button');
+  swatch.className = 'palette-swatch';
+  swatch.type = 'button';
+  swatch.style.backgroundColor = color;
+  swatch.addEventListener('click', onClick);
+  return swatch;
+}
+
+function createPaletteSelect(
+  palette: string[],
+  selectedIndex: number,
+  onChange: (nextIndex: number) => void
+): HTMLElement {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'palette-select';
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'palette-select-button';
+
+  const menu = document.createElement('div');
+  menu.className = 'palette-select-menu';
+
+  let isOpen = false;
+  let currentIndex = selectedIndex;
+
+  const setSelected = (index: number) => {
+    currentIndex = index;
+    const color = palette[Math.max(0, Math.min(palette.length - 1, index))] || '#000000';
+    button.style.backgroundColor = color;
+    button.title = color;
+  };
+
+  const closeMenu = () => {
+    if (!isOpen) return;
+    isOpen = false;
+    menu.style.display = 'none';
+    document.removeEventListener('click', handleOutsideClick);
+  };
+
+  const openMenu = () => {
+    if (isOpen) return;
+    isOpen = true;
+    menu.style.display = 'block';
+    document.addEventListener('click', handleOutsideClick);
+  };
+
+  const handleOutsideClick = (event: MouseEvent) => {
+    if (!wrapper.contains(event.target as Node)) {
+      closeMenu();
+    }
+  };
+
+  button.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (isOpen) {
+      closeMenu();
+    } else {
+      openMenu();
+    }
+  });
+
+  palette.forEach((color, index) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'palette-select-item';
+    item.addEventListener('click', () => {
+      setSelected(index);
+      closeMenu();
+      onChange(index);
+    });
+
+    const swatch = document.createElement('span');
+    swatch.className = 'palette-select-swatch';
+    swatch.style.backgroundColor = color;
+    item.appendChild(swatch);
+
+    const label = document.createElement('span');
+    label.className = 'palette-select-label';
+    label.textContent = color;
+    item.appendChild(label);
+
+    menu.appendChild(item);
+  });
+
+  setSelected(currentIndex);
+  menu.style.display = 'none';
+
+  wrapper.appendChild(button);
+  wrapper.appendChild(menu);
+
+  return wrapper;
+}
+
+function extractPaletteColorsFromSvgText(svgText: string): string[] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(svgText, 'image/svg+xml');
+  const svgEl = doc.querySelector('svg');
+  if (!svgEl) {
+    return [];
+  }
+
+  const normalizeHex = (hex: string): string | null => {
+    const trimmed = hex.trim();
+    if (!trimmed.startsWith('#')) return null;
+    if (trimmed.length === 4) {
+      const r = trimmed[1];
+      const g = trimmed[2];
+      const b = trimmed[3];
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    if (trimmed.length === 7) {
+      return trimmed.toLowerCase();
+    }
+    if (trimmed.length === 9) {
+      return trimmed.slice(0, 7).toLowerCase();
+    }
+    return null;
+  };
+
+  const normalizeRgb = (raw: string): string | null => {
+    const match = raw.match(/^rgba?\(([^)]+)\)$/i);
+    if (!match) return null;
+    const parts = match[1].split(',').map(part => part.trim());
+    if (parts.length < 3) return null;
+    const toByte = (value: string): number | null => {
+      if (value.endsWith('%')) {
+        const pct = parseFloat(value);
+        if (Number.isNaN(pct)) return null;
+        return Math.max(0, Math.min(255, Math.round(255 * (pct / 100))));
+      }
+      const num = parseFloat(value);
+      if (Number.isNaN(num)) return null;
+      return Math.max(0, Math.min(255, Math.round(num)));
+    };
+    const r = toByte(parts[0]);
+    const g = toByte(parts[1]);
+    const b = toByte(parts[2]);
+    if (r === null || g === null || b === null) return null;
+    return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+  };
+
+  const parseFill = (value: string | null): string | null => {
+    if (!value) return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === 'none' || trimmed === 'transparent' || trimmed === 'currentColor') return null;
+    if (trimmed.startsWith('url(')) return null;
+    return normalizeHex(trimmed) || normalizeRgb(trimmed);
+  };
+
+  const colors: string[] = [];
+  const elements = Array.from(svgEl.querySelectorAll('*'));
+  elements.forEach((element) => {
+    const fillAttr = parseFill(element.getAttribute('fill'));
+    if (fillAttr) {
+      colors.push(fillAttr);
+      return;
+    }
+    const styleAttr = element.getAttribute('style');
+    if (!styleAttr) return;
+    const styleParts = styleAttr.split(';');
+    for (const part of styleParts) {
+      const [key, value] = part.split(':').map(item => item.trim());
+      if (key === 'fill') {
+        const parsed = parseFill(value);
+        if (parsed) {
+          colors.push(parsed);
+        }
+        return;
+      }
+    }
+  });
+
+  return colors;
+}
+
+async function readSvgTextFromClipboard(): Promise<string | null> {
+  const sanitize = (value: string | null): string | null => {
+    if (!value) return null;
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  };
+
+  try {
+    const text = await navigator.clipboard.readText();
+    if (sanitize(text)?.includes('<svg')) {
+      return sanitize(text);
+    }
+  } catch (error) {
+    console.warn('Clipboard readText failed:', error);
+  }
+
+  if (!navigator.clipboard.read) {
+    return null;
+  }
+
+  try {
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      if (item.types.includes('image/svg+xml')) {
+        const blob = await item.getType('image/svg+xml');
+        return sanitize(await blob.text());
+      }
+      if (item.types.includes('text/html')) {
+        const blob = await item.getType('text/html');
+        const html = await blob.text();
+        const match = html.match(/<svg[\s\S]*<\/svg>/i);
+        return sanitize(match ? match[0] : null);
+      }
+      if (item.types.includes('text/plain')) {
+        const blob = await item.getType('text/plain');
+        const plain = await blob.text();
+        if (sanitize(plain)?.includes('<svg')) {
+          return sanitize(plain);
+        }
+      }
+    }
+  } catch (error) {
+    console.warn('Clipboard read failed:', error);
+  }
+
+  return null;
+}
+
 function renderGlobalNode(
   state: DocumentState,
   dispatch: (action: Action) => void,
@@ -217,6 +445,73 @@ function renderGlobalNode(
   });
   strokeWidthRow.appendChild(strokeWidthInput);
   content.appendChild(strokeWidthRow);
+
+  // Global palette
+  const paletteRow = document.createElement('div');
+  paletteRow.className = 'parameter-row';
+
+  const paletteLabel = document.createElement('label');
+  paletteLabel.textContent = 'Palette:';
+  paletteLabel.className = 'tree-label';
+  paletteRow.appendChild(paletteLabel);
+
+  const paletteControls = document.createElement('div');
+  paletteControls.className = 'palette-controls';
+
+  const paletteGrid = document.createElement('div');
+  paletteGrid.className = 'palette-grid';
+
+  state.globals.palette.forEach((color, index) => {
+    const colorInput = document.createElement('input');
+    colorInput.type = 'color';
+    colorInput.value = color;
+    colorInput.className = 'palette-color-input';
+
+    const swatch = createPaletteSwatchButton(color, () => {
+      colorInput.click();
+    });
+    swatch.title = `Palette color ${index + 1}`;
+
+    colorInput.addEventListener('input', (e) => {
+      const nextColor = (e.target as HTMLInputElement).value;
+      swatch.style.backgroundColor = nextColor;
+      dispatch({ type: 'SET_GLOBAL_PALETTE_COLOR', payload: { index, color: nextColor } });
+    });
+
+    swatch.appendChild(colorInput);
+    paletteGrid.appendChild(swatch);
+  });
+
+  const pasteButton = document.createElement('button');
+  pasteButton.textContent = 'Paste';
+  pasteButton.className = 'tree-button';
+  pasteButton.title = 'Paste palette from SVG in clipboard';
+  pasteButton.addEventListener('click', async () => {
+    try {
+      const text = await readSvgTextFromClipboard();
+      if (!text) {
+        console.warn('No SVG text found in clipboard.');
+        return;
+      }
+      const colors = extractPaletteColorsFromSvgText(text);
+      if (colors.length === 0) {
+        console.warn('No SVG fill colors found in clipboard text.');
+        return;
+      }
+      const nextPalette = colors.slice(0, 8);
+      while (nextPalette.length < 8) {
+        nextPalette.push(state.globals.palette[nextPalette.length] || '#000000');
+      }
+      dispatch({ type: 'SET_GLOBAL_PALETTE', payload: { colors: nextPalette } });
+    } catch (error) {
+      console.error('Failed to read clipboard:', error);
+    }
+  });
+
+  paletteControls.appendChild(paletteGrid);
+  paletteControls.appendChild(pasteButton);
+  paletteRow.appendChild(paletteControls);
+  content.appendChild(paletteRow);
 
   // Save Document
   const saveButton = document.createElement('button');
@@ -380,20 +675,34 @@ function renderLayersNode(state: DocumentState, dispatch: (action: Action) => vo
   return node;
 }
 
-function renderLayerThumbnail(layer: Layer): HTMLElement {
+function renderLayerThumbnail(layer: Layer, palette: string[]): HTMLElement {
   const thumbnail = document.createElement('div');
   thumbnail.className = 'layer-thumb';
 
   const process = layer.process;
+  const getPaletteColor = (index: number): string => {
+    if (palette.length === 0) return '#000000';
+    const clamped = Math.max(0, Math.min(palette.length - 1, index));
+    return palette[clamped];
+  };
 
   switch (process.type) {
     case 'fillSolid':
-      thumbnail.style.backgroundColor = process.params.color;
+      thumbnail.style.backgroundColor = process.params.usePalette
+        ? getPaletteColor(process.params.paletteIndex)
+        : process.params.color;
       break;
 
     case 'fillVariations':
-      const colors = [process.params.c1, process.params.c2, process.params.c3, process.params.c4]
-        .filter(color => color !== null);
+      const colors = process.params.usePalette
+        ? [
+          getPaletteColor(process.params.i1),
+          getPaletteColor(process.params.i2),
+          process.params.i3 !== null ? getPaletteColor(process.params.i3) : null,
+          process.params.i4 !== null ? getPaletteColor(process.params.i4) : null,
+        ].filter(color => color !== null) as string[]
+        : [process.params.c1, process.params.c2, process.params.c3, process.params.c4]
+          .filter(color => color !== null);
       if (colors.length >= 2) {
         const stops = colors.map((color, i) =>
           `${color} ${(i / (colors.length - 1)) * 100}%`
@@ -413,30 +722,52 @@ function renderLayerThumbnail(layer: Layer): HTMLElement {
         thumbnail.style.backgroundColor = '#ddd';
       }
       break;
+    case 'gradient': {
+      const color1 = process.params.usePalette
+        ? getPaletteColor(process.params.color1Index)
+        : process.params.color1;
+      const color2 = process.params.usePalette
+        ? getPaletteColor(process.params.color2Index)
+        : process.params.color2;
+      thumbnail.style.backgroundImage = `linear-gradient(${process.params.angleDeg}deg, ${color1}, ${color2})`;
+      break;
+    }
 
     case 'hatch':
       const params = process.params;
+      const hatchStroke = process.params.usePalette
+        ? getPaletteColor(process.params.strokePaletteIndex)
+        : process.params.strokeColor;
+      const hatchFill = process.params.usePalette
+        ? getPaletteColor(process.params.fillPaletteIndex)
+        : process.params.fillColor;
       if (!params.noFill) {
-        thumbnail.style.backgroundColor = params.fillColor;
+        thumbnail.style.backgroundColor = hatchFill;
       }
       // Approximate hatch lines using CSS repeating-linear-gradient
       // Scale down spacing for thumbnail to show more lines
       const angle = params.angleDeg;
       const lineWidth = Math.max(0.5, params.lineWidth / 4); // scale down for thumbnail
       const spacing = Math.max(1, params.spacing / 4); // scale down for thumbnail
-      thumbnail.style.backgroundImage = `repeating-linear-gradient(${angle}deg, ${params.strokeColor} 0, ${params.strokeColor} ${lineWidth}px, transparent ${lineWidth}px, transparent ${spacing}px)`;
+      thumbnail.style.backgroundImage = `repeating-linear-gradient(${angle}deg, ${hatchStroke} 0, ${hatchStroke} ${lineWidth}px, transparent ${lineWidth}px, transparent ${spacing}px)`;
       break;
 
     case 'dots':
       const dotsParams = process.params;
+      const dotsColor = process.params.usePalette
+        ? getPaletteColor(process.params.dotPaletteIndex)
+        : process.params.dotColor;
+      const dotsFill = process.params.usePalette
+        ? getPaletteColor(process.params.fillPaletteIndex)
+        : process.params.fillColor;
       if (!dotsParams.noFill) {
-        thumbnail.style.backgroundColor = dotsParams.fillColor;
+        thumbnail.style.backgroundColor = dotsFill;
       }
       // Approximate dots using radial-gradient pattern
       // Scale down values for thumbnail to show more dots
       const dotRadius = Math.max(0.5, dotsParams.dotSize / 8); // scale down for thumbnail
       const dotSpacing = Math.max(2, dotsParams.spacing / 4); // scale down for thumbnail
-      thumbnail.style.backgroundImage = `radial-gradient(circle, ${dotsParams.dotColor} 0, ${dotsParams.dotColor} ${dotRadius}px, transparent ${dotRadius + 0.5}px)`;
+      thumbnail.style.backgroundImage = `radial-gradient(circle, ${dotsColor} 0, ${dotsColor} ${dotRadius}px, transparent ${dotRadius + 0.5}px)`;
       thumbnail.style.backgroundSize = `${dotSpacing}px ${dotSpacing}px`;
       break;
 
@@ -461,7 +792,7 @@ function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: 
   controlsDiv.className = 'tree-node-controls';
 
   // Layer thumbnail
-  const thumbnail = renderLayerThumbnail(layer);
+  const thumbnail = renderLayerThumbnail(layer, state.globals.palette);
   controlsDiv.appendChild(thumbnail);
 
   // Layer name (plain text, not editable)
@@ -488,13 +819,44 @@ function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: 
 
   // Dice button for layer randomization
   const diceBtn = document.createElement('button');
-  diceBtn.textContent = '🎲';
-  diceBtn.className = 'tree-action-btn';
-  diceBtn.title = 'Randomize this layer';
+  diceBtn.className = 'tree-action-btn layer-dice';
+  diceBtn.title = layer.randomizationLocked ? 'Randomization locked (Alt-click to unlock)' : 'Randomize this layer';
+
+  // Create dice icon container
+  const diceIcon = document.createElement('span');
+  diceIcon.textContent = '🎲';
+  diceIcon.style.position = 'relative';
+  diceIcon.style.display = 'inline-block';
+
+  // Add diagonal slash for locked state
+  if (layer.randomizationLocked) {
+    const slash = document.createElement('span');
+    slash.textContent = '❌';
+    slash.style.position = 'absolute';
+    slash.style.top = '-2px';
+    slash.style.left = '-2px';
+    slash.style.fontSize = '8px';
+    slash.style.color = '#ff6b35';
+    diceIcon.appendChild(slash);
+  }
+
+  diceBtn.appendChild(diceIcon);
+
   diceBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    dispatch({ type: 'RANDOMIZE_LAYERS', payload: { scope: { layerId: layer.id }, generateNewSeed: true } });
+
+    if (e.altKey) {
+      // Alt-click: toggle randomization lock
+      dispatch({ type: 'TOGGLE_LAYER_RANDOMIZATION_LOCKED', payload: { layerId: layer.id } });
+    } else {
+      // Normal click: randomize if not locked
+      if (!layer.randomizationLocked) {
+        dispatch({ type: 'RANDOMIZE_LAYERS', payload: { scope: { layerId: layer.id }, generateNewSeed: true } });
+      }
+      // If locked, do nothing silently
+    }
   });
+
   controlsDiv.appendChild(diceBtn);
 
   // Action buttons
@@ -1367,83 +1729,123 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   // Parameter controls based on process type
   if (layer.process.type === 'fillSolid') {
-    const colorRow = document.createElement('div');
-    colorRow.className = 'parameter-row';
+    const params = layer.process.params as { color: string; usePalette: boolean; paletteIndex: number };
+    const palette = state.globals.palette;
 
-    const colorLabel = document.createElement('label');
-    colorLabel.textContent = 'Color:';
-    colorLabel.className = 'tree-label';
-    colorRow.appendChild(colorLabel);
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
 
-    // Color preview swatch
-    const colorSwatch = document.createElement('div');
-    colorSwatch.className = 'color-swatch';
-    colorSwatch.style.backgroundColor = layer.process.params.color;
-    colorRow.appendChild(colorSwatch);
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
 
-    // Custom color picker that stays open
-    const colorButton = document.createElement('button');
-    colorButton.className = 'color-picker-button';
-    colorButton.style.cssText = `
-      background: ${layer.process.params.color};
-      border: 1px solid #ccc;
-      border-radius: 3px;
-      width: 30px;
-      height: 20px;
-      cursor: pointer;
-      display: inline-block;
-      position: relative;
-    `;
-    colorButton.title = 'Click to open color picker';
-
-    // Color input positioned over the button
-    const colorInput = document.createElement('input');
-    colorInput.type = 'color';
-    colorInput.value = layer.process.params.color;
-    colorInput.style.cssText = `
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 30px;
-      height: 20px;
-      opacity: 0;
-      cursor: pointer;
-      border: none;
-    `;
-    colorInput.className = 'tree-input color-input';
-
-    const updateColor = (newColor: string) => {
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
       dispatch({
         type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'color', value: newColor }
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
       });
-      // Update button and swatch preview
-      colorButton.style.background = newColor;
-      colorSwatch.style.backgroundColor = newColor;
-      colorInput.value = newColor;
-    };
-
-    colorInput.addEventListener('input', (e) => {
-      const newColor = (e.target as HTMLInputElement).value;
-      updateColor(newColor);
     });
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
 
-    // Close picker when clicking outside
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (!colorButton.contains(e.target as Node)) {
-        document.removeEventListener('click', handleOutsideClick);
-      }
-    };
+    if (params.usePalette) {
+      const paletteRow = document.createElement('div');
+      paletteRow.className = 'parameter-row';
 
-    colorInput.addEventListener('focus', () => {
-      // Listen for outside clicks to close
-      setTimeout(() => document.addEventListener('click', handleOutsideClick), 10);
-    });
+      const paletteLabel = document.createElement('label');
+      paletteLabel.textContent = 'Color:';
+      paletteLabel.className = 'tree-label';
+      paletteRow.appendChild(paletteLabel);
 
-    colorButton.appendChild(colorInput);
-    colorRow.appendChild(colorButton);
-    content.appendChild(colorRow);
+      const select = createPaletteSelect(palette, params.paletteIndex, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'paletteIndex', value: nextIndex }
+        });
+      });
+      paletteRow.appendChild(select);
+      content.appendChild(paletteRow);
+    } else {
+      const colorRow = document.createElement('div');
+      colorRow.className = 'parameter-row';
+
+      const colorLabel = document.createElement('label');
+      colorLabel.textContent = 'Color:';
+      colorLabel.className = 'tree-label';
+      colorRow.appendChild(colorLabel);
+
+      // Custom color picker that stays open
+      const colorButton = document.createElement('button');
+      colorButton.className = 'color-picker-button';
+      colorButton.style.cssText = `
+        background: ${params.color};
+        border: 1px solid #ccc;
+        border-radius: 3px;
+        width: 30px;
+        height: 20px;
+        cursor: pointer;
+        display: inline-block;
+        position: relative;
+      `;
+      colorButton.title = 'Click to open color picker';
+
+      // Color input positioned over the button
+      const colorInput = document.createElement('input');
+      colorInput.type = 'color';
+      colorInput.value = params.color;
+      colorInput.style.cssText = `
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 30px;
+        height: 20px;
+        opacity: 0;
+        cursor: pointer;
+        border: none;
+      `;
+      colorInput.className = 'tree-input color-input';
+
+      const updateColor = (newColor: string) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'color', value: newColor }
+        });
+        // Update button and swatch preview
+        colorButton.style.background = newColor;
+        colorInput.value = newColor;
+      };
+
+      colorInput.addEventListener('input', (e) => {
+        const newColor = (e.target as HTMLInputElement).value;
+        updateColor(newColor);
+      });
+
+      // Close picker when clicking outside
+      const handleOutsideClick = (e: MouseEvent) => {
+        if (!colorButton.contains(e.target as Node)) {
+          document.removeEventListener('click', handleOutsideClick);
+        }
+      };
+
+      colorInput.addEventListener('focus', () => {
+        // Listen for outside clicks to close
+        setTimeout(() => document.addEventListener('click', handleOutsideClick), 10);
+      });
+
+      colorButton.appendChild(colorInput);
+      colorRow.appendChild(colorButton);
+      content.appendChild(colorRow);
+    }
   } else if (layer.process.type === 'stroke') {
+    const params = layer.process.params as { width: number; color: string; usePalette: boolean; paletteIndex: number };
+    const palette = state.globals.palette;
+
     const widthRow = document.createElement('div');
     widthRow.className = 'parameter-row';
 
@@ -1482,6 +1884,28 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     widthRow.appendChild(widthInput);
     content.appendChild(widthRow);
 
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
+
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
+
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
+      });
+    });
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
+
     const colorRow = document.createElement('div');
     colorRow.className = 'parameter-row';
 
@@ -1490,73 +1914,72 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     colorLabel.className = 'tree-label';
     colorRow.appendChild(colorLabel);
 
-    // Color preview swatch
-    const colorSwatch = document.createElement('div');
-    colorSwatch.className = 'color-swatch';
-    colorSwatch.style.backgroundColor = layer.process.params.color;
-    colorRow.appendChild(colorSwatch);
-
-    // Custom color picker that stays open
-    const colorButton = document.createElement('button');
-    colorButton.className = 'color-picker-button';
-    colorButton.style.cssText = `
-      background: ${layer.process.params.color};
-      border: 1px solid #ccc;
-      border-radius: 3px;
-      width: 30px;
-      height: 20px;
-      cursor: pointer;
-      display: inline-block;
-      position: relative;
-    `;
-    colorButton.title = 'Click to open color picker';
-
-    // Color input positioned over the button
-    const colorInput = document.createElement('input');
-    colorInput.type = 'color';
-    colorInput.value = layer.process.params.color;
-    colorInput.style.cssText = `
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 30px;
-      height: 20px;
-      opacity: 0;
-      cursor: pointer;
-      border: none;
-    `;
-    colorInput.className = 'tree-input color-input';
-
-    const updateColor = (newColor: string) => {
-      dispatch({
-        type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'color', value: newColor }
+    if (params.usePalette) {
+      const select = createPaletteSelect(palette, params.paletteIndex, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'paletteIndex', value: nextIndex }
+        });
       });
-      // Update button and swatch preview
-      colorButton.style.background = newColor;
-      colorSwatch.style.backgroundColor = newColor;
-      colorInput.value = newColor;
-    };
+      colorRow.appendChild(select);
+    } else {
+      const colorButton = document.createElement('button');
+      colorButton.className = 'color-picker-button';
+      colorButton.style.cssText = `
+        background: ${params.color};
+        border: 1px solid #ccc;
+        border-radius: 3px;
+        width: 30px;
+        height: 20px;
+        cursor: pointer;
+        display: inline-block;
+        position: relative;
+      `;
+      colorButton.title = 'Click to open color picker';
 
-    colorInput.addEventListener('input', (e) => {
-      const newColor = (e.target as HTMLInputElement).value;
-      updateColor(newColor);
-    });
+      const colorInput = document.createElement('input');
+      colorInput.type = 'color';
+      colorInput.value = params.color;
+      colorInput.style.cssText = `
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 30px;
+        height: 20px;
+        opacity: 0;
+        cursor: pointer;
+        border: none;
+      `;
+      colorInput.className = 'tree-input color-input';
 
-    // Close picker when clicking outside
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (!colorButton.contains(e.target as Node)) {
-        document.removeEventListener('click', handleOutsideClick);
-      }
-    };
+      const updateColor = (newColor: string) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'color', value: newColor }
+        });
+        colorButton.style.background = newColor;
+        colorInput.value = newColor;
+      };
 
-    colorInput.addEventListener('focus', () => {
-      // Listen for outside clicks to close
-      setTimeout(() => document.addEventListener('click', handleOutsideClick), 10);
-    });
+      colorInput.addEventListener('input', (e) => {
+        const newColor = (e.target as HTMLInputElement).value;
+        updateColor(newColor);
+      });
 
-    colorButton.appendChild(colorInput);
-    colorRow.appendChild(colorButton);
+      const handleOutsideClick = (e: MouseEvent) => {
+        if (!colorButton.contains(e.target as Node)) {
+          document.removeEventListener('click', handleOutsideClick);
+        }
+      };
+
+      colorInput.addEventListener('focus', () => {
+        setTimeout(() => document.addEventListener('click', handleOutsideClick), 10);
+      });
+
+      colorButton.appendChild(colorInput);
+      colorRow.appendChild(colorButton);
+    }
+
     content.appendChild(colorRow);
   } else if (layer.process.type === 'fillFromImage') {
     // Image drop zone
@@ -1674,7 +2097,20 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     imageRow.appendChild(fileInput);
     content.appendChild(imageRow);
   } else if (layer.process.type === 'fillVariations') {
-    // Seed input
+    const params = layer.process.params as {
+      seed: number;
+      c1: string;
+      c2: string;
+      c3: string | null;
+      c4: string | null;
+      usePalette: boolean;
+      i1: number;
+      i2: number;
+      i3: number | null;
+      i4: number | null;
+    };
+    const palette = state.globals.palette;
+
     const seedRow = document.createElement('div');
     seedRow.className = 'parameter-row';
 
@@ -1683,7 +2119,6 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     seedLabel.className = 'tree-label';
     seedRow.appendChild(seedLabel);
 
-    const params = layer.process.params as { seed: number; c1: string; c2: string; c3: string | null; c4: string | null };
     const seedInput = document.createElement('input');
     seedInput.type = 'number';
     seedInput.value = params.seed.toString();
@@ -1700,99 +2135,43 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     seedRow.appendChild(seedInput);
     content.appendChild(seedRow);
 
-    // Color inputs (c1, c2 required, c3, c4 optional)
-    const colors = ['c1', 'c2', 'c3', 'c4'] as const;
-    colors.forEach((colorKey, index) => {
-      const colorRow = document.createElement('div');
-      colorRow.className = 'parameter-row';
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
 
-      const colorLabel = document.createElement('label');
-      colorLabel.textContent = `${colorKey.toUpperCase()}:`;
-      colorLabel.className = 'tree-label';
-      colorRow.appendChild(colorLabel);
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
 
-      const currentColor = params[colorKey];
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
+      });
+    });
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
 
-      if (currentColor) {
-        // Custom color picker that stays open
-        const colorButton = document.createElement('button');
-        colorButton.className = 'color-picker-button';
-        colorButton.style.cssText = `
-          background: ${currentColor};
-          border: 1px solid #ccc;
-          border-radius: 3px;
-          width: 30px;
-          height: 20px;
-          cursor: pointer;
-          display: inline-block;
-          position: relative;
-        `;
-        colorButton.title = 'Click to open color picker';
+    if (params.usePalette) {
+      const paletteKeys = ['i1', 'i2', 'i3', 'i4'] as const;
+      paletteKeys.forEach((key, index) => {
+        const row = document.createElement('div');
+        row.className = 'parameter-row';
 
-        // Color input positioned over the button
-        const colorInput = document.createElement('input');
-        colorInput.type = 'color';
-        colorInput.value = currentColor;
-        colorInput.style.cssText = `
-          position: absolute;
-          top: 0;
-          left: 0;
-          width: 30px;
-          height: 20px;
-          opacity: 0;
-          cursor: pointer;
-          border: none;
-        `;
-        colorInput.className = 'tree-input color-input';
+        const label = document.createElement('label');
+        label.textContent = `${key.toUpperCase()}:`;
+        label.className = 'tree-label';
+        row.appendChild(label);
 
-        const updateColor = (newColor: string) => {
-          dispatch({
-            type: 'SET_PROCESS_PARAM',
-            payload: { layerId: layer.id, param: colorKey, value: newColor }
-          });
-          // Update button preview
-          colorButton.style.background = newColor;
-          colorInput.value = newColor;
-        };
+        const currentIndex = params[key];
+        const allowUnset = index >= 2;
 
-        colorInput.addEventListener('input', (e) => {
-          const newColor = (e.target as HTMLInputElement).value;
-          updateColor(newColor);
-        });
-
-        // Close picker when clicking outside
-        const handleOutsideClick = (e: MouseEvent) => {
-          if (!colorButton.contains(e.target as Node)) {
-            document.removeEventListener('click', handleOutsideClick);
-          }
-        };
-
-        colorInput.addEventListener('focus', () => {
-          // Listen for outside clicks to close
-          setTimeout(() => document.addEventListener('click', handleOutsideClick), 10);
-        });
-
-        colorButton.appendChild(colorInput);
-        colorRow.appendChild(colorButton);
-
-        // Unset button (except for c1, c2 which are required)
-        if (index >= 2) {
-          const unsetBtn = document.createElement('button');
-          unsetBtn.textContent = '×';
-          unsetBtn.className = 'tree-button';
-          unsetBtn.style.marginLeft = '4px';
-          unsetBtn.title = 'Unset this color';
-          unsetBtn.addEventListener('click', () => {
-            dispatch({
-              type: 'SET_PROCESS_PARAM',
-              payload: { layerId: layer.id, param: colorKey, value: null }
-            });
-          });
-          colorRow.appendChild(unsetBtn);
-        }
-      } else {
-        // Add button for unset optional colors
-        if (index >= 2) {
+        if (currentIndex === null && allowUnset) {
           const addBtn = document.createElement('button');
           addBtn.textContent = '+';
           addBtn.className = 'tree-button';
@@ -1800,17 +2179,161 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
           addBtn.addEventListener('click', () => {
             dispatch({
               type: 'SET_PROCESS_PARAM',
-              payload: { layerId: layer.id, param: colorKey, value: '#ffffff' }
+              payload: { layerId: layer.id, param: key, value: 0 }
             });
           });
-          colorRow.appendChild(addBtn);
-        }
-      }
+          row.appendChild(addBtn);
+        } else {
+          const indexValue = currentIndex === null ? 0 : currentIndex;
+          const select = createPaletteSelect(palette, indexValue, (nextIndex) => {
+            dispatch({
+              type: 'SET_PROCESS_PARAM',
+              payload: { layerId: layer.id, param: key, value: nextIndex }
+            });
+          });
+          row.appendChild(select);
 
-      content.appendChild(colorRow);
-    });
+          if (allowUnset) {
+            const unsetBtn = document.createElement('button');
+            unsetBtn.textContent = '×';
+            unsetBtn.className = 'tree-button';
+            unsetBtn.style.marginLeft = '4px';
+            unsetBtn.title = 'Unset this color';
+            unsetBtn.addEventListener('click', () => {
+              dispatch({
+                type: 'SET_PROCESS_PARAM',
+                payload: { layerId: layer.id, param: key, value: null }
+              });
+            });
+            row.appendChild(unsetBtn);
+          }
+        }
+
+        content.appendChild(row);
+      });
+    } else {
+      const colors = ['c1', 'c2', 'c3', 'c4'] as const;
+      colors.forEach((colorKey, index) => {
+        const colorRow = document.createElement('div');
+        colorRow.className = 'parameter-row';
+
+        const colorLabel = document.createElement('label');
+        colorLabel.textContent = `${colorKey.toUpperCase()}:`;
+        colorLabel.className = 'tree-label';
+        colorRow.appendChild(colorLabel);
+
+        const currentColor = params[colorKey];
+
+        if (currentColor) {
+          // Custom color picker that stays open
+          const colorButton = document.createElement('button');
+          colorButton.className = 'color-picker-button';
+          colorButton.style.cssText = `
+            background: ${currentColor};
+            border: 1px solid #ccc;
+            border-radius: 3px;
+            width: 30px;
+            height: 20px;
+            cursor: pointer;
+            display: inline-block;
+            position: relative;
+          `;
+          colorButton.title = 'Click to open color picker';
+
+          // Color input positioned over the button
+          const colorInput = document.createElement('input');
+          colorInput.type = 'color';
+          colorInput.value = currentColor;
+          colorInput.style.cssText = `
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 30px;
+            height: 20px;
+            opacity: 0;
+            cursor: pointer;
+            border: none;
+          `;
+          colorInput.className = 'tree-input color-input';
+
+          const updateColor = (newColor: string) => {
+            dispatch({
+              type: 'SET_PROCESS_PARAM',
+              payload: { layerId: layer.id, param: colorKey, value: newColor }
+            });
+            // Update button preview
+            colorButton.style.background = newColor;
+            colorInput.value = newColor;
+          };
+
+          colorInput.addEventListener('input', (e) => {
+            const newColor = (e.target as HTMLInputElement).value;
+            updateColor(newColor);
+          });
+
+          // Close picker when clicking outside
+          const handleOutsideClick = (e: MouseEvent) => {
+            if (!colorButton.contains(e.target as Node)) {
+              document.removeEventListener('click', handleOutsideClick);
+            }
+          };
+
+          colorInput.addEventListener('focus', () => {
+            // Listen for outside clicks to close
+            setTimeout(() => document.addEventListener('click', handleOutsideClick), 10);
+          });
+
+          colorButton.appendChild(colorInput);
+          colorRow.appendChild(colorButton);
+
+          // Unset button (except for c1, c2 which are required)
+          if (index >= 2) {
+            const unsetBtn = document.createElement('button');
+            unsetBtn.textContent = '×';
+            unsetBtn.className = 'tree-button';
+            unsetBtn.style.marginLeft = '4px';
+            unsetBtn.title = 'Unset this color';
+            unsetBtn.addEventListener('click', () => {
+              dispatch({
+                type: 'SET_PROCESS_PARAM',
+                payload: { layerId: layer.id, param: colorKey, value: null }
+              });
+            });
+            colorRow.appendChild(unsetBtn);
+          }
+        } else {
+          // Add button for unset optional colors
+          if (index >= 2) {
+            const addBtn = document.createElement('button');
+            addBtn.textContent = '+';
+            addBtn.className = 'tree-button';
+            addBtn.title = 'Add this color';
+            addBtn.addEventListener('click', () => {
+              dispatch({
+                type: 'SET_PROCESS_PARAM',
+                payload: { layerId: layer.id, param: colorKey, value: '#ffffff' }
+              });
+            });
+            colorRow.appendChild(addBtn);
+          }
+        }
+
+        content.appendChild(colorRow);
+      });
+    }
   } else if (layer.process.type === 'hatch') {
-    const params = layer.process.params as { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean };
+    const params = layer.process.params as {
+      spacing: number;
+      lineWidth: number;
+      angleDeg: number;
+      strokeColor: string;
+      fillColor: string;
+      noFill: boolean;
+      usePalette: boolean;
+      strokePaletteIndex: number;
+      fillPaletteIndex: number;
+    };
+    const palette = state.globals.palette;
 
     // Spacing input
     const spacingRow = document.createElement('div');
@@ -1894,6 +2417,28 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     angleRow.appendChild(angleInput);
     content.appendChild(angleRow);
 
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
+
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
+
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
+      });
+    });
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
+
     // Stroke color input
     const strokeColorRow = document.createElement('div');
     strokeColorRow.className = 'parameter-row';
@@ -1903,59 +2448,67 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     strokeColorLabel.className = 'tree-label';
     strokeColorRow.appendChild(strokeColorLabel);
 
-    // Custom color picker for stroke color
-    const strokeColorButton = document.createElement('button');
-    strokeColorButton.className = 'color-picker-button';
-    strokeColorButton.style.cssText = `
-      background: ${params.strokeColor};
-      border: 1px solid #ccc;
-      border-radius: 3px;
-      width: 30px;
-      height: 20px;
-      cursor: pointer;
-      display: inline-block;
-      position: relative;
-    `;
-    strokeColorButton.title = 'Click to open color picker';
-
-    const strokeColorInput = document.createElement('input');
-    strokeColorInput.type = 'color';
-    strokeColorInput.value = params.strokeColor;
-    strokeColorInput.style.cssText = `
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 30px;
-      height: 20px;
-      opacity: 0;
-      cursor: pointer;
-      border: none;
-    `;
-    strokeColorInput.className = 'tree-input color-input';
-
-    strokeColorInput.addEventListener('input', (e) => {
-      const newColor = (e.target as HTMLInputElement).value;
-      dispatch({
-        type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'strokeColor', value: newColor }
+    if (params.usePalette) {
+      const select = createPaletteSelect(palette, params.strokePaletteIndex, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'strokePaletteIndex', value: nextIndex }
+        });
       });
-      strokeColorButton.style.background = newColor;
-      strokeColorInput.value = newColor;
-    });
+      strokeColorRow.appendChild(select);
+    } else {
+      const strokeColorButton = document.createElement('button');
+      strokeColorButton.className = 'color-picker-button';
+      strokeColorButton.style.cssText = `
+        background: ${params.strokeColor};
+        border: 1px solid #ccc;
+        border-radius: 3px;
+        width: 30px;
+        height: 20px;
+        cursor: pointer;
+        display: inline-block;
+        position: relative;
+      `;
+      strokeColorButton.title = 'Click to open color picker';
 
-    // Close picker when clicking outside
-    const handleStrokeOutsideClick = (e: MouseEvent) => {
-      if (!strokeColorButton.contains(e.target as Node)) {
-        document.removeEventListener('click', handleStrokeOutsideClick);
-      }
-    };
+      const strokeColorInput = document.createElement('input');
+      strokeColorInput.type = 'color';
+      strokeColorInput.value = params.strokeColor;
+      strokeColorInput.style.cssText = `
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 30px;
+        height: 20px;
+        opacity: 0;
+        cursor: pointer;
+        border: none;
+      `;
+      strokeColorInput.className = 'tree-input color-input';
 
-    strokeColorInput.addEventListener('focus', () => {
-      setTimeout(() => document.addEventListener('click', handleStrokeOutsideClick), 10);
-    });
+      strokeColorInput.addEventListener('input', (e) => {
+        const newColor = (e.target as HTMLInputElement).value;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'strokeColor', value: newColor }
+        });
+        strokeColorButton.style.background = newColor;
+        strokeColorInput.value = newColor;
+      });
 
-    strokeColorButton.appendChild(strokeColorInput);
-    strokeColorRow.appendChild(strokeColorButton);
+      const handleStrokeOutsideClick = (e: MouseEvent) => {
+        if (!strokeColorButton.contains(e.target as Node)) {
+          document.removeEventListener('click', handleStrokeOutsideClick);
+        }
+      };
+
+      strokeColorInput.addEventListener('focus', () => {
+        setTimeout(() => document.addEventListener('click', handleStrokeOutsideClick), 10);
+      });
+
+      strokeColorButton.appendChild(strokeColorInput);
+      strokeColorRow.appendChild(strokeColorButton);
+    }
     content.appendChild(strokeColorRow);
 
     // No fill checkbox
@@ -1991,63 +2544,82 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
       fillColorLabel.className = 'tree-label';
       fillColorRow.appendChild(fillColorLabel);
 
-      // Custom color picker for fill color
-      const fillColorButton = document.createElement('button');
-      fillColorButton.className = 'color-picker-button';
-      fillColorButton.style.cssText = `
-        background: ${params.fillColor};
-        border: 1px solid #ccc;
-        border-radius: 3px;
-        width: 30px;
-        height: 20px;
-        cursor: pointer;
-        display: inline-block;
-        position: relative;
-      `;
-      fillColorButton.title = 'Click to open color picker';
-
-      const fillColorInput = document.createElement('input');
-      fillColorInput.type = 'color';
-      fillColorInput.value = params.fillColor;
-      fillColorInput.style.cssText = `
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 30px;
-        height: 20px;
-        opacity: 0;
-        cursor: pointer;
-        border: none;
-      `;
-      fillColorInput.className = 'tree-input color-input';
-
-      fillColorInput.addEventListener('input', (e) => {
-        const newColor = (e.target as HTMLInputElement).value;
-        dispatch({
-          type: 'SET_PROCESS_PARAM',
-          payload: { layerId: layer.id, param: 'fillColor', value: newColor }
+      if (params.usePalette) {
+        const select = createPaletteSelect(palette, params.fillPaletteIndex, (nextIndex) => {
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: 'fillPaletteIndex', value: nextIndex }
+          });
         });
-        fillColorButton.style.background = newColor;
-        fillColorInput.value = newColor;
-      });
+        fillColorRow.appendChild(select);
+      } else {
+        const fillColorButton = document.createElement('button');
+        fillColorButton.className = 'color-picker-button';
+        fillColorButton.style.cssText = `
+          background: ${params.fillColor};
+          border: 1px solid #ccc;
+          border-radius: 3px;
+          width: 30px;
+          height: 20px;
+          cursor: pointer;
+          display: inline-block;
+          position: relative;
+        `;
+        fillColorButton.title = 'Click to open color picker';
 
-      // Close picker when clicking outside
-      const handleFillOutsideClick = (e: MouseEvent) => {
-        if (!fillColorButton.contains(e.target as Node)) {
-          document.removeEventListener('click', handleFillOutsideClick);
-        }
-      };
+        const fillColorInput = document.createElement('input');
+        fillColorInput.type = 'color';
+        fillColorInput.value = params.fillColor;
+        fillColorInput.style.cssText = `
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 30px;
+          height: 20px;
+          opacity: 0;
+          cursor: pointer;
+          border: none;
+        `;
+        fillColorInput.className = 'tree-input color-input';
 
-      fillColorInput.addEventListener('focus', () => {
-        setTimeout(() => document.addEventListener('click', handleFillOutsideClick), 10);
-      });
+        fillColorInput.addEventListener('input', (e) => {
+          const newColor = (e.target as HTMLInputElement).value;
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: 'fillColor', value: newColor }
+          });
+          fillColorButton.style.background = newColor;
+          fillColorInput.value = newColor;
+        });
 
-      fillColorButton.appendChild(fillColorInput);
-      fillColorRow.appendChild(fillColorButton);
+        const handleFillOutsideClick = (e: MouseEvent) => {
+          if (!fillColorButton.contains(e.target as Node)) {
+            document.removeEventListener('click', handleFillOutsideClick);
+          }
+        };
+
+        fillColorInput.addEventListener('focus', () => {
+          setTimeout(() => document.addEventListener('click', handleFillOutsideClick), 10);
+        });
+
+        fillColorButton.appendChild(fillColorInput);
+        fillColorRow.appendChild(fillColorButton);
+      }
       content.appendChild(fillColorRow);
     }
   } else if (layer.process.type === 'dots') {
-    const params = layer.process.params as { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean };
+    const params = layer.process.params as {
+      spacing: number;
+      dotSize: number;
+      angleDeg: number;
+      dotColor: string;
+      fillColor: string;
+      noFill: boolean;
+      usePalette: boolean;
+      dotPaletteIndex: number;
+      fillPaletteIndex: number;
+    };
+    const palette = state.globals.palette;
 
     // Dot size input
     const dotSizeRow = document.createElement('div');
@@ -2131,6 +2703,28 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     angleRow.appendChild(angleInput);
     content.appendChild(angleRow);
 
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
+
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
+
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
+      });
+    });
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
+
     // Dot color input
     const dotColorRow = document.createElement('div');
     dotColorRow.className = 'parameter-row';
@@ -2140,59 +2734,67 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     dotColorLabel.className = 'tree-label';
     dotColorRow.appendChild(dotColorLabel);
 
-    // Custom color picker for dot color
-    const dotColorButton = document.createElement('button');
-    dotColorButton.className = 'color-picker-button';
-    dotColorButton.style.cssText = `
-      background: ${params.dotColor};
-      border: 1px solid #ccc;
-      border-radius: 3px;
-      width: 30px;
-      height: 20px;
-      cursor: pointer;
-      display: inline-block;
-      position: relative;
-    `;
-    dotColorButton.title = 'Click to open color picker';
-
-    const dotColorInput = document.createElement('input');
-    dotColorInput.type = 'color';
-    dotColorInput.value = params.dotColor;
-    dotColorInput.style.cssText = `
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 30px;
-      height: 20px;
-      opacity: 0;
-      cursor: pointer;
-      border: none;
-    `;
-    dotColorInput.className = 'tree-input color-input';
-
-    dotColorInput.addEventListener('input', (e) => {
-      const newColor = (e.target as HTMLInputElement).value;
-      dispatch({
-        type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'dotColor', value: newColor }
+    if (params.usePalette) {
+      const select = createPaletteSelect(palette, params.dotPaletteIndex, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'dotPaletteIndex', value: nextIndex }
+        });
       });
-      dotColorButton.style.background = newColor;
-      dotColorInput.value = newColor;
-    });
+      dotColorRow.appendChild(select);
+    } else {
+      const dotColorButton = document.createElement('button');
+      dotColorButton.className = 'color-picker-button';
+      dotColorButton.style.cssText = `
+        background: ${params.dotColor};
+        border: 1px solid #ccc;
+        border-radius: 3px;
+        width: 30px;
+        height: 20px;
+        cursor: pointer;
+        display: inline-block;
+        position: relative;
+      `;
+      dotColorButton.title = 'Click to open color picker';
 
-    // Close picker when clicking outside
-    const handleDotOutsideClick = (e: MouseEvent) => {
-      if (!dotColorButton.contains(e.target as Node)) {
-        document.removeEventListener('click', handleDotOutsideClick);
-      }
-    };
+      const dotColorInput = document.createElement('input');
+      dotColorInput.type = 'color';
+      dotColorInput.value = params.dotColor;
+      dotColorInput.style.cssText = `
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 30px;
+        height: 20px;
+        opacity: 0;
+        cursor: pointer;
+        border: none;
+      `;
+      dotColorInput.className = 'tree-input color-input';
 
-    dotColorInput.addEventListener('focus', () => {
-      setTimeout(() => document.addEventListener('click', handleDotOutsideClick), 10);
-    });
+      dotColorInput.addEventListener('input', (e) => {
+        const newColor = (e.target as HTMLInputElement).value;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'dotColor', value: newColor }
+        });
+        dotColorButton.style.background = newColor;
+        dotColorInput.value = newColor;
+      });
 
-    dotColorButton.appendChild(dotColorInput);
-    dotColorRow.appendChild(dotColorButton);
+      const handleDotOutsideClick = (e: MouseEvent) => {
+        if (!dotColorButton.contains(e.target as Node)) {
+          document.removeEventListener('click', handleDotOutsideClick);
+        }
+      };
+
+      dotColorInput.addEventListener('focus', () => {
+        setTimeout(() => document.addEventListener('click', handleDotOutsideClick), 10);
+      });
+
+      dotColorButton.appendChild(dotColorInput);
+      dotColorRow.appendChild(dotColorButton);
+    }
     content.appendChild(dotColorRow);
 
     // No fill checkbox
@@ -2228,111 +2830,175 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
       fillColorLabel.className = 'tree-label';
       fillColorRow.appendChild(fillColorLabel);
 
-      // Custom color picker for fill color
-      const fillColorButton = document.createElement('button');
-      fillColorButton.className = 'color-picker-button';
-      fillColorButton.style.cssText = `
-        background: ${params.fillColor};
-        border: 1px solid #ccc;
-        border-radius: 3px;
-        width: 30px;
-        height: 20px;
-        cursor: pointer;
-        display: inline-block;
-        position: relative;
-      `;
-      fillColorButton.title = 'Click to open color picker';
-
-      const fillColorInput = document.createElement('input');
-      fillColorInput.type = 'color';
-      fillColorInput.value = params.fillColor;
-      fillColorInput.style.cssText = `
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 30px;
-        height: 20px;
-        opacity: 0;
-        cursor: pointer;
-        border: none;
-      `;
-      fillColorInput.className = 'tree-input color-input';
-
-      fillColorInput.addEventListener('input', (e) => {
-        const newColor = (e.target as HTMLInputElement).value;
-        dispatch({
-          type: 'SET_PROCESS_PARAM',
-          payload: { layerId: layer.id, param: 'fillColor', value: newColor }
+      if (params.usePalette) {
+        const select = createPaletteSelect(palette, params.fillPaletteIndex, (nextIndex) => {
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: 'fillPaletteIndex', value: nextIndex }
+          });
         });
-        fillColorButton.style.background = newColor;
-        fillColorInput.value = newColor;
-      });
+        fillColorRow.appendChild(select);
+      } else {
+        const fillColorButton = document.createElement('button');
+        fillColorButton.className = 'color-picker-button';
+        fillColorButton.style.cssText = `
+          background: ${params.fillColor};
+          border: 1px solid #ccc;
+          border-radius: 3px;
+          width: 30px;
+          height: 20px;
+          cursor: pointer;
+          display: inline-block;
+          position: relative;
+        `;
+        fillColorButton.title = 'Click to open color picker';
 
-      // Close picker when clicking outside
-      const handleFillOutsideClick = (e: MouseEvent) => {
-        if (!fillColorButton.contains(e.target as Node)) {
-          document.removeEventListener('click', handleFillOutsideClick);
-        }
-      };
+        const fillColorInput = document.createElement('input');
+        fillColorInput.type = 'color';
+        fillColorInput.value = params.fillColor;
+        fillColorInput.style.cssText = `
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 30px;
+          height: 20px;
+          opacity: 0;
+          cursor: pointer;
+          border: none;
+        `;
+        fillColorInput.className = 'tree-input color-input';
 
-      fillColorInput.addEventListener('focus', () => {
-        setTimeout(() => document.addEventListener('click', handleFillOutsideClick), 10);
-      });
+        fillColorInput.addEventListener('input', (e) => {
+          const newColor = (e.target as HTMLInputElement).value;
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: 'fillColor', value: newColor }
+          });
+          fillColorButton.style.background = newColor;
+          fillColorInput.value = newColor;
+        });
 
-      fillColorButton.appendChild(fillColorInput);
-      fillColorRow.appendChild(fillColorButton);
+        const handleFillOutsideClick = (e: MouseEvent) => {
+          if (!fillColorButton.contains(e.target as Node)) {
+            document.removeEventListener('click', handleFillOutsideClick);
+          }
+        };
+
+        fillColorInput.addEventListener('focus', () => {
+          setTimeout(() => document.addEventListener('click', handleFillOutsideClick), 10);
+        });
+
+        fillColorButton.appendChild(fillColorInput);
+        fillColorRow.appendChild(fillColorButton);
+      }
       content.appendChild(fillColorRow);
     }
   } else if (layer.process.type === 'gradient') {
-    const params = layer.process.params as { color1: string; color2: string; angleDeg: number };
+    const params = layer.process.params as { color1: string; color2: string; angleDeg: number; usePalette: boolean; color1Index: number; color2Index: number };
+    const palette = state.globals.palette;
 
-    // Color 1 input
-    const color1Row = document.createElement('div');
-    color1Row.className = 'parameter-row';
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
 
-    const color1Label = document.createElement('label');
-    color1Label.textContent = 'Color 1:';
-    color1Label.className = 'tree-label';
-    color1Row.appendChild(color1Label);
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
 
-    const color1Input = document.createElement('input');
-    color1Input.type = 'color';
-    color1Input.value = params.color1;
-    color1Input.className = 'tree-input';
-    color1Input.addEventListener('input', (e) => {
-      const value = (e.target as HTMLInputElement).value;
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
       dispatch({
         type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'color1', value }
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
       });
     });
-    color1Row.appendChild(color1Input);
-    content.appendChild(color1Row);
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
 
-    // Color 2 input
-    const color2Row = document.createElement('div');
-    color2Row.className = 'parameter-row';
+    if (params.usePalette) {
+      const color1Row = document.createElement('div');
+      color1Row.className = 'parameter-row';
 
-    const color2Label = document.createElement('label');
-    color2Label.textContent = 'Color 2:';
-    color2Label.className = 'tree-label';
-    color2Row.appendChild(color2Label);
+      const color1Label = document.createElement('label');
+      color1Label.textContent = 'Color 1:';
+      color1Label.className = 'tree-label';
+      color1Row.appendChild(color1Label);
 
-    const color2Input = document.createElement('input');
-    color2Input.type = 'color';
-    color2Input.value = params.color2;
-    color2Input.className = 'tree-input';
-    color2Input.addEventListener('input', (e) => {
-      const value = (e.target as HTMLInputElement).value;
-      dispatch({
-        type: 'SET_PROCESS_PARAM',
-        payload: { layerId: layer.id, param: 'color2', value }
+      const color1Select = createPaletteSelect(palette, params.color1Index, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'color1Index', value: nextIndex }
+        });
       });
-    });
-    color2Row.appendChild(color2Input);
-    content.appendChild(color2Row);
+      color1Row.appendChild(color1Select);
+      content.appendChild(color1Row);
 
-    // Angle input
+      const color2Row = document.createElement('div');
+      color2Row.className = 'parameter-row';
+
+      const color2Label = document.createElement('label');
+      color2Label.textContent = 'Color 2:';
+      color2Label.className = 'tree-label';
+      color2Row.appendChild(color2Label);
+
+      const color2Select = createPaletteSelect(palette, params.color2Index, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'color2Index', value: nextIndex }
+        });
+      });
+      color2Row.appendChild(color2Select);
+      content.appendChild(color2Row);
+    } else {
+      const color1Row = document.createElement('div');
+      color1Row.className = 'parameter-row';
+
+      const color1Label = document.createElement('label');
+      color1Label.textContent = 'Color 1:';
+      color1Label.className = 'tree-label';
+      color1Row.appendChild(color1Label);
+
+      const color1Input = document.createElement('input');
+      color1Input.type = 'color';
+      color1Input.value = params.color1;
+      color1Input.className = 'tree-input';
+      color1Input.addEventListener('input', (e) => {
+        const value = (e.target as HTMLInputElement).value;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'color1', value }
+        });
+      });
+      color1Row.appendChild(color1Input);
+      content.appendChild(color1Row);
+
+      const color2Row = document.createElement('div');
+      color2Row.className = 'parameter-row';
+
+      const color2Label = document.createElement('label');
+      color2Label.textContent = 'Color 2:';
+      color2Label.className = 'tree-label';
+      color2Row.appendChild(color2Label);
+
+      const color2Input = document.createElement('input');
+      color2Input.type = 'color';
+      color2Input.value = params.color2;
+      color2Input.className = 'tree-input';
+      color2Input.addEventListener('input', (e) => {
+        const value = (e.target as HTMLInputElement).value;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'color2', value }
+        });
+      });
+      color2Row.appendChild(color2Input);
+      content.appendChild(color2Row);
+    }
+
     const angleRow = document.createElement('div');
     angleRow.className = 'parameter-row';
 

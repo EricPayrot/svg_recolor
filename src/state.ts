@@ -57,6 +57,7 @@ export interface Layer {
   enabled: boolean;
   blendMode: BlendMode;
   mix: number;
+  randomizationLocked: boolean;
   selections: SelectionNode[];
   process: ProcessNode;
 }
@@ -70,15 +71,15 @@ export type SelectionNode =
 
 export type ProcessNode =
   | { type: 'none'; params: {} }
-  | { type: 'fillSolid'; params: { color: string } }
-  | { type: 'stroke'; params: { width: number; color: string } }
-  | { type: 'gradient'; params: { color1: string; color2: string; angleDeg: number } }
+  | { type: 'fillSolid'; params: { color: string; usePalette: boolean; paletteIndex: number } }
+  | { type: 'stroke'; params: { width: number; color: string; usePalette: boolean; paletteIndex: number } }
+  | { type: 'gradient'; params: { color1: string; color2: string; angleDeg: number; usePalette: boolean; color1Index: number; color2Index: number } }
   | { type: 'fillGradient'; params: { angleDeg: number; stops: { t: number; color: string }[] } }
-  | { type: 'fillFromImage'; params: { imageDataUrl: string | null } }
+  | { type: 'fillFromImage'; params: { imageDataUrl: string | null; imagePoolIndex: number | null; imageLoading: boolean; imageLoadToken: number } }
   | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } }
-  | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null } }
-  | { type: 'hatch'; params: { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean } }
-  | { type: 'dots'; params: { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean } };
+  | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null; usePalette: boolean; i1: number; i2: number; i3: number | null; i4: number | null } }
+  | { type: 'hatch'; params: { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean; usePalette: boolean; strokePaletteIndex: number; fillPaletteIndex: number } }
+  | { type: 'dots'; params: { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean; usePalette: boolean; dotPaletteIndex: number; fillPaletteIndex: number } };
 
 export type Action =
   | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
@@ -86,6 +87,8 @@ export type Action =
   | { type: 'SET_STRIPPED_SVG_TEXT'; payload: string }
   | { type: 'TOGGLE_EXPANDED'; payload: string }
   | { type: 'SET_GLOBAL_STROKE_WIDTH'; payload: number }
+  | { type: 'SET_GLOBAL_PALETTE_COLOR'; payload: { index: number; color: string } }
+  | { type: 'SET_GLOBAL_PALETTE'; payload: { colors: string[] } }
   | { type: 'ADD_LAYER'; payload: {} }
   | { type: 'DELETE_LAYER'; payload: { layerId: string } }
   | { type: 'DUPLICATE_LAYER'; payload: { layerId: string } }
@@ -101,6 +104,7 @@ export type Action =
   | { type: 'SET_PROCESS_PARAM'; payload: { layerId: string; param: string; value: any } }
   | { type: 'SET_LAYER_BLEND_MODE'; payload: { layerId: string; blendMode: BlendMode } }
   | { type: 'SET_LAYER_MIX'; payload: { layerId: string; mix: number } }
+  | { type: 'TOGGLE_LAYER_RANDOMIZATION_LOCKED'; payload: { layerId: string } }
   | { type: 'SET_RANDOMIZATION_SEED'; payload: { seed: number } }
   | { type: 'TOGGLE_RANDOMIZATION_FLAG'; payload: { flag: 'selections' | 'processType' | 'processColors' | 'processImage' | 'processPatterns' | 'blendMode' | 'blendMix' | 'patternParams'; enabled: boolean } }
   | { type: 'ADD_RANDOMIZATION_IMAGES'; payload: { files: File[] } }
@@ -130,13 +134,13 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
     case 'none':
       return {};
     case 'fillSolid':
-      return { color: '#ff0000' };
+      return { color: '#ff0000', usePalette: true, paletteIndex: 0 };
     case 'stroke':
-      return { width: 2, color: '#000000' };
+      return { width: 2, color: '#000000', usePalette: true, paletteIndex: 0 };
     case 'fillGradient':
       return { angleDeg: 0, stops: [{ t: 0, color: '#ffffff' }, { t: 1, color: '#000000' }] };
     case 'fillFromImage':
-      return { imageDataUrl: null };
+      return { imageDataUrl: null, imagePoolIndex: null, imageLoading: false, imageLoadToken: 0 };
     case 'fillFromPalette':
       return { mode: 'random' as const, seed: Math.floor(Math.random() * 10000) };
     case 'fillVariations': {
@@ -147,7 +151,12 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
         c1: randomColor(),
         c2: randomColor(),
         c3: null,
-        c4: null
+        c4: null,
+        usePalette: true,
+        i1: 0,
+        i2: 1,
+        i3: null,
+        i4: null
       };
     }
     case 'hatch':
@@ -157,7 +166,10 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
         angleDeg: 45,
         strokeColor: '#000000',
         fillColor: '#ffffff',
-        noFill: true
+        noFill: true,
+        usePalette: true,
+        strokePaletteIndex: 0,
+        fillPaletteIndex: 1
       };
     case 'dots':
       return {
@@ -166,13 +178,19 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
         angleDeg: 45,
         dotColor: '#000000',
         fillColor: '#ffffff',
-        noFill: true
+        noFill: true,
+        usePalette: true,
+        dotPaletteIndex: 0,
+        fillPaletteIndex: 1
       };
     case 'gradient':
       return {
         color1: '#ff0000',
         color2: '#0000ff',
-        angleDeg: 0
+        angleDeg: 0,
+        usePalette: true,
+        color1Index: 0,
+        color2Index: 1
       };
     default:
       return {};
@@ -187,7 +205,7 @@ export function createDefaultState(): DocumentState {
     strippedSvgText: null,
     globals: {
       globalStrokeWidth: 1,
-      palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff'],
+      palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#00ffff', '#ff00ff'],
       randomization: {
         seed: 1,
         enabled: {
@@ -196,7 +214,7 @@ export function createDefaultState(): DocumentState {
           processColors: true,
           processImage: true,
           processPatterns: false,
-          blendMode: false,
+          blendMode: true,
           blendMix: false,
           patternParams: false,
         },
@@ -210,6 +228,7 @@ export function createDefaultState(): DocumentState {
         enabled: true,
         blendMode: 'normal' as BlendMode,
         mix: 1,
+        randomizationLocked: false,
         selections: [{
           type: 'random',
           enabled: true,
@@ -217,7 +236,7 @@ export function createDefaultState(): DocumentState {
         }],
         process: {
           type: 'fillSolid',
-          params: { color: '#ff6b35' }
+          params: { color: '#ff6b35', usePalette: true, paletteIndex: 0 }
         },
       },
     ],
@@ -294,6 +313,31 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         },
       };
 
+    case 'SET_GLOBAL_PALETTE_COLOR': {
+      const nextPalette = [...state.globals.palette];
+      if (action.payload.index >= 0 && action.payload.index < nextPalette.length) {
+        nextPalette[action.payload.index] = action.payload.color;
+      }
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          palette: nextPalette,
+        },
+      };
+    }
+
+    case 'SET_GLOBAL_PALETTE': {
+      const nextPalette = action.payload.colors.slice(0, 8);
+      return {
+        ...state,
+        globals: {
+          ...state.globals,
+          palette: nextPalette,
+        },
+      };
+    }
+
     case 'SET_LAYER_ENABLED':
       return {
         ...state,
@@ -308,6 +352,10 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
       const newLayerId = `layer-${Date.now()}`;
       // Generate random values for the new layer
       const randomColor = '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0');
+      const paletteSize = state.globals.palette.length;
+      const randomPaletteIndex = paletteSize > 0
+        ? Math.floor(Math.random() * paletteSize)
+        : 0;
       const randomSeed = Math.floor(Math.random() * 10000);
 
       const newLayer: Layer = {
@@ -316,12 +364,13 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         enabled: true,
         blendMode: 'normal' as BlendMode,
         mix: 1,
+        randomizationLocked: false,
         selections: [{
           type: 'random',
           enabled: true,
           params: { percent: 3, seed: randomSeed }
         }],
-        process: { type: 'fillSolid', params: { color: randomColor } },
+        process: { type: 'fillSolid', params: { color: randomColor, usePalette: true, paletteIndex: randomPaletteIndex } },
       };
       // Collapse all existing layer keys when adding a new layer
       const collapsedKeys = { ...state.ui.expandedKeys };
@@ -364,6 +413,7 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         enabled: layerToDuplicate.enabled,
         blendMode: layerToDuplicate.blendMode,
         mix: layerToDuplicate.mix,
+        randomizationLocked: layerToDuplicate.randomizationLocked,
         selections: layerToDuplicate.selections.map(sel => ({ ...sel })) as SelectionNode[],
         process: { ...layerToDuplicate.process } as ProcessNode,
       };
@@ -550,6 +600,21 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         ...state,
         layers: state.layers.map(layer => {
           if (layer.id !== action.payload.layerId) return layer;
+          if (layer.process.type === 'fillFromImage' && action.payload.param === 'imageDataUrl') {
+            return {
+              ...layer,
+              process: {
+                ...layer.process,
+                params: {
+                  ...layer.process.params,
+                  imageDataUrl: action.payload.value,
+                  imagePoolIndex: null,
+                  imageLoading: false,
+                  imageLoadToken: 0,
+                },
+              } as ProcessNode,
+            };
+          }
           return {
             ...layer,
             process: {
@@ -635,6 +700,16 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         ),
       };
 
+    case 'TOGGLE_LAYER_RANDOMIZATION_LOCKED':
+      return {
+        ...state,
+        layers: state.layers.map(layer =>
+          layer.id === action.payload.layerId
+            ? { ...layer, randomizationLocked: !layer.randomizationLocked }
+            : layer
+        ),
+      };
+
     case 'RANDOMIZE_LAYERS': {
       let updatedState = state;
 
@@ -654,15 +729,16 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
       }
 
       const settings = updatedState.globals.randomization;
+      const paletteSize = updatedState.globals.palette.length;
 
-      // Filter layers to randomize based on scope and enabled status
+      // Filter layers to randomize based on scope, enabled status, and lock status
       let layersToRandomize: Layer[];
       if (action.payload.scope === 'all') {
-        layersToRandomize = updatedState.layers.filter(layer => layer.enabled);
+        layersToRandomize = updatedState.layers.filter(layer => layer.enabled && !layer.randomizationLocked);
       } else {
         const scope = action.payload.scope as { layerId: string };
         const layer = updatedState.layers.find(l => l.id === scope.layerId);
-        layersToRandomize = layer && layer.enabled ? [layer] : [];
+        layersToRandomize = layer && layer.enabled && !layer.randomizationLocked ? [layer] : [];
       }
 
       if (layersToRandomize.length === 0) {
@@ -750,13 +826,13 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
             // Set default params for the new type
             switch (newType) {
               case 'fillSolid':
-                newProcess = { type: 'fillSolid', params: { color: randomColor(layerRng) } };
+                newProcess = { type: 'fillSolid', params: { color: randomColor(layerRng), usePalette: true, paletteIndex: 0 } };
                 break;
               case 'stroke':
-                newProcess = { type: 'stroke', params: { width: 2, color: randomColor(layerRng) } };
+                newProcess = { type: 'stroke', params: { width: 2, color: randomColor(layerRng), usePalette: true, paletteIndex: 0 } };
                 break;
               case 'fillFromImage':
-                newProcess = { type: 'fillFromImage', params: { imageDataUrl: null } };
+                newProcess = { type: 'fillFromImage', params: { imageDataUrl: null, imagePoolIndex: null, imageLoading: false, imageLoadToken: 0 } };
                 break;
               case 'fillVariations':
                 newProcess = { type: 'fillVariations', params: {
@@ -765,6 +841,11 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                   c2: randomColor(layerRng),
                   c3: null,
                   c4: null,
+                  usePalette: true,
+                  i1: 0,
+                  i2: 1,
+                  i3: null,
+                  i4: null,
                 }};
                 break;
               case 'hatch':
@@ -775,6 +856,9 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                   strokeColor: randomColor(layerRng),
                   fillColor: randomColor(layerRng),
                   noFill: true,
+                  usePalette: true,
+                  strokePaletteIndex: 0,
+                  fillPaletteIndex: 1,
                 }};
                 break;
               case 'dots':
@@ -785,6 +869,9 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                   dotColor: randomColor(layerRng),
                   fillColor: randomColor(layerRng),
                   noFill: true,
+                  usePalette: true,
+                  dotPaletteIndex: 0,
+                  fillPaletteIndex: 1,
                 }};
                 break;
               case 'gradient':
@@ -792,6 +879,9 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                   color1: randomColor(layerRng),
                   color2: randomColor(layerRng),
                   angleDeg: 0,
+                  usePalette: true,
+                  color1Index: 0,
+                  color2Index: 1,
                 }};
                 break;
               default:
@@ -804,28 +894,58 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
           if (settings.enabled.processColors) {
             switch (newProcess.type) {
               case 'fillSolid':
-                newProcess.params.color = randomColor(layerRng);
+                if (newProcess.params.usePalette) {
+                  newProcess.params.paletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.color = randomColor(layerRng);
+                }
                 break;
               case 'stroke':
-                newProcess.params.color = randomColor(layerRng);
+                if (newProcess.params.usePalette) {
+                  newProcess.params.paletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.color = randomColor(layerRng);
+                }
                 break;
               case 'fillVariations':
-                newProcess.params.c1 = randomColor(layerRng);
-                newProcess.params.c2 = randomColor(layerRng);
-                if (newProcess.params.c3 !== null) newProcess.params.c3 = randomColor(layerRng);
-                if (newProcess.params.c4 !== null) newProcess.params.c4 = randomColor(layerRng);
+                if (newProcess.params.usePalette) {
+                  newProcess.params.i1 = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  newProcess.params.i2 = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  if (newProcess.params.i3 !== null) newProcess.params.i3 = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  if (newProcess.params.i4 !== null) newProcess.params.i4 = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.c1 = randomColor(layerRng);
+                  newProcess.params.c2 = randomColor(layerRng);
+                  if (newProcess.params.c3 !== null) newProcess.params.c3 = randomColor(layerRng);
+                  if (newProcess.params.c4 !== null) newProcess.params.c4 = randomColor(layerRng);
+                }
                 break;
               case 'hatch':
-                newProcess.params.strokeColor = randomColor(layerRng);
-                newProcess.params.fillColor = randomColor(layerRng);
+                if (newProcess.params.usePalette) {
+                  newProcess.params.strokePaletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  newProcess.params.fillPaletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.strokeColor = randomColor(layerRng);
+                  newProcess.params.fillColor = randomColor(layerRng);
+                }
                 break;
               case 'dots':
-                newProcess.params.dotColor = randomColor(layerRng);
-                newProcess.params.fillColor = randomColor(layerRng);
+                if (newProcess.params.usePalette) {
+                  newProcess.params.dotPaletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  newProcess.params.fillPaletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.dotColor = randomColor(layerRng);
+                  newProcess.params.fillColor = randomColor(layerRng);
+                }
                 break;
               case 'gradient':
-                newProcess.params.color1 = randomColor(layerRng);
-                newProcess.params.color2 = randomColor(layerRng);
+                if (newProcess.params.usePalette) {
+                  newProcess.params.color1Index = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  newProcess.params.color2Index = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.color1 = randomColor(layerRng);
+                  newProcess.params.color2 = randomColor(layerRng);
+                }
                 break;
             }
           }
@@ -857,30 +977,33 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
             }
           }
 
-          // Randomize blend mode if enabled
-          if (settings.enabled.blendMode) {
-            const blendModes: BlendMode[] = [
-              'normal', 'darken', 'multiply', 'colorBurn', 'linearBurn',
-              'lighten', 'screen', 'colorDodge', 'linearDodge', 'overlay',
-              'softLight', 'hardLight', 'vividLight', 'linearLight', 'pinLight',
-              'hardMix', 'difference', 'exclusion', 'subtract', 'divide'
-            ];
-            newLayer.blendMode = randomChoice(layerRng, blendModes) || 'normal';
-          }
-
-          // Randomize blend mix if enabled
-          if (settings.enabled.blendMix) {
-            newLayer.mix = randomInt(layerRng, 0, 100) / 100;  // 0.00 to 1.00
-          }
-
           // Randomize fillFromImage if applicable and enabled
           if (settings.enabled.processImage && newProcess.type === 'fillFromImage') {
-            // For on-demand loading, we don't pre-select images during randomization
-            // Instead, images will be randomly selected during SVG processing
+            const poolSize = settings.imagePool.length;
+            const selectedIndex = poolSize > 0 ? randomInt(layerRng, 0, poolSize - 1) : null;
             newProcess.params.imageDataUrl = null;
+            newProcess.params.imagePoolIndex = selectedIndex;
+            newProcess.params.imageLoading = false;
+            newProcess.params.imageLoadToken = (newProcess.params.imageLoadToken || 0) + 1;
           }
 
           newLayer = { ...newLayer, process: newProcess };
+        }
+
+        // Randomize blend mode if enabled (independent of process randomization)
+        if (settings.enabled.blendMode) {
+          const blendModes: BlendMode[] = [
+            'normal', 'darken', 'multiply', 'colorBurn', 'linearBurn',
+            'lighten', 'screen', 'colorDodge', 'linearDodge', 'overlay',
+            'softLight', 'hardLight', 'vividLight', 'linearLight', 'pinLight',
+            'hardMix', 'difference', 'exclusion', 'subtract', 'divide'
+          ];
+          newLayer = { ...newLayer, blendMode: randomChoice(layerRng, blendModes) || 'normal' };
+        }
+
+        // Randomize blend mix if enabled (independent of process randomization)
+        if (settings.enabled.blendMix) {
+          newLayer = { ...newLayer, mix: randomInt(layerRng, 0, 100) / 100 };  // 0.00 to 1.00
         }
 
         return newLayer;
@@ -934,6 +1057,7 @@ export function serializeDocument(state: DocumentState): string {
 
 export function parseDocument(jsonText: string): DocumentState {
   const parsed = JSON.parse(jsonText);
+  const defaultPalette = ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#00ffff', '#ff00ff'];
 
   // Basic validation
   if (parsed.version !== 1) {
@@ -962,14 +1086,144 @@ export function parseDocument(jsonText: string): DocumentState {
     parsed.layers = parsed.layers.map((layer: any) => ({
       blendMode: 'normal' as BlendMode,
       mix: 1,
+      randomizationLocked: false,
       ...layer,
     }));
+  }
+
+  if (parsed.layers) {
+    parsed.layers = parsed.layers.map((layer: any) => {
+      if (layer.process?.type === 'fillFromImage') {
+        layer.process.params = {
+          imageDataUrl: null,
+          imagePoolIndex: null,
+          imageLoading: false,
+          imageLoadToken: 0,
+          ...layer.process.params,
+        };
+      }
+      if (layer.process?.type === 'fillSolidFromPalette') {
+        const paletteIndex = layer.process.params?.paletteIndex ?? 0;
+        layer.process = {
+          type: 'fillSolid',
+          params: {
+            color: '#000000',
+            usePalette: true,
+            paletteIndex,
+          },
+        };
+      }
+      if (layer.process?.type === 'fillVariationsFromPalette') {
+        const params = layer.process.params || {};
+        layer.process = {
+          type: 'fillVariations',
+          params: {
+            seed: params.seed ?? 1,
+            c1: '#000000',
+            c2: '#000000',
+            c3: null,
+            c4: null,
+            usePalette: true,
+            i1: params.i1 ?? 0,
+            i2: params.i2 ?? 1,
+            i3: params.i3 ?? null,
+            i4: params.i4 ?? null,
+          },
+        };
+      }
+      if (layer.process?.type === 'gradientFromPalette') {
+        const params = layer.process.params || {};
+        layer.process = {
+          type: 'gradient',
+          params: {
+            color1: '#000000',
+            color2: '#000000',
+            angleDeg: params.angleDeg ?? 0,
+            usePalette: true,
+            color1Index: params.color1Index ?? 0,
+            color2Index: params.color2Index ?? 1,
+          },
+        };
+      }
+      if (layer.process?.type === 'fillSolid') {
+        layer.process.params = {
+          color: '#000000',
+          usePalette: false,
+          paletteIndex: 0,
+          ...layer.process.params,
+        };
+      }
+      if (layer.process?.type === 'stroke') {
+        layer.process.params = {
+          width: 2,
+          color: '#000000',
+          usePalette: false,
+          paletteIndex: 0,
+          ...layer.process.params,
+        };
+      }
+      if (layer.process?.type === 'hatch') {
+        layer.process.params = {
+          spacing: 30,
+          lineWidth: 2,
+          angleDeg: 45,
+          strokeColor: '#000000',
+          fillColor: '#ffffff',
+          noFill: true,
+          usePalette: false,
+          strokePaletteIndex: 0,
+          fillPaletteIndex: 1,
+          ...layer.process.params,
+        };
+      }
+      if (layer.process?.type === 'dots') {
+        layer.process.params = {
+          spacing: 30,
+          dotSize: 5,
+          angleDeg: 45,
+          dotColor: '#000000',
+          fillColor: '#ffffff',
+          noFill: true,
+          usePalette: false,
+          dotPaletteIndex: 0,
+          fillPaletteIndex: 1,
+          ...layer.process.params,
+        };
+      }
+      if (layer.process?.type === 'fillVariations') {
+        layer.process.params = {
+          seed: 1,
+          c1: '#000000',
+          c2: '#000000',
+          c3: null,
+          c4: null,
+          usePalette: false,
+          i1: 0,
+          i2: 1,
+          i3: null,
+          i4: null,
+          ...layer.process.params,
+        };
+      }
+      if (layer.process?.type === 'gradient') {
+        layer.process.params = {
+          color1: '#000000',
+          color2: '#000000',
+          angleDeg: 0,
+          usePalette: false,
+          color1Index: 0,
+          color2Index: 1,
+          ...layer.process.params,
+        };
+      }
+      return layer;
+    });
   }
 
   if (!parsed.globals) {
     parsed.globals = {
       globalStrokeWidth: 1,
-      palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff'],
+      palette: [...defaultPalette],
       randomization: {
         seed: 1,
         enabled: {
@@ -978,7 +1232,7 @@ export function parseDocument(jsonText: string): DocumentState {
           processColors: true,
           processImage: true,
           processPatterns: false,
-          blendMode: false,
+          blendMode: true,
           blendMix: false,
           patternParams: false,
         },
@@ -1002,6 +1256,16 @@ export function parseDocument(jsonText: string): DocumentState {
         imagePool: [],
       };
     }
+  }
+
+  if (!Array.isArray(parsed.globals.palette)) {
+    parsed.globals.palette = [...defaultPalette];
+  } else if (parsed.globals.palette.length !== 8) {
+    const nextPalette = [...parsed.globals.palette];
+    for (let i = nextPalette.length; i < 8; i++) {
+      nextPalette.push(defaultPalette[i % defaultPalette.length]);
+    }
+    parsed.globals.palette = nextPalette.slice(0, 8);
   }
 
   return parsed as DocumentState;

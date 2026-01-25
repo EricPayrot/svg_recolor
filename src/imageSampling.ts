@@ -65,13 +65,16 @@ export function decodeImage(dataUrl: string): Promise<DecodedImage> {
 
         // Cache the resolved image
         decodedImageCache.set(dataUrl, decodedImage);
+        decodePromises.delete(dataUrl);
         resolve(decodedImage);
       } catch (error) {
+        decodePromises.delete(dataUrl);
         reject(error);
       }
     };
 
     img.onerror = () => {
+      decodePromises.delete(dataUrl);
       reject(new Error('Failed to load image'));
     };
 
@@ -87,6 +90,11 @@ export function decodeImage(dataUrl: string): Promise<DecodedImage> {
 // Function to get cached decoded image synchronously
 export function getCachedImage(dataUrl: string): DecodedImage | null {
   return decodedImageCache.get(dataUrl) || null;
+}
+
+export function releaseCachedImage(dataUrl: string): void {
+  decodedImageCache.delete(dataUrl);
+  decodePromises.delete(dataUrl);
 }
 
 export interface SvgBounds {
