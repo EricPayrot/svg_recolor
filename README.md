@@ -52,7 +52,12 @@ src/
 - **File Operations**: Browser File API for import/export operations
 - **Persistence**: JSON-based document format with validation
 
-## Browser Compatibility
+## Screenshots
+<img width="3242" height="1249" alt="image" src="https://github.com/user-attachments/assets/883ac0be-a18a-49b7-96e3-0d77a6e35a01" />
+<img width="337" height="540" alt="image" src="https://github.com/user-attachments/assets/1cf25386-9485-4213-b33a-a621f4fd6519" />
+<img width="340" height="761" alt="image" src="https://github.com/user-attachments/assets/4bc1f105-643c-4abd-9ab5-388f7fcaf610" />
+
+
 
 Requires modern browsers with support for:
 - ES2020 features
