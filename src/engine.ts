@@ -276,6 +276,314 @@ function createGradient(
   defs.appendChild(grad);
 }
 
+function parsePathNodes(pathData: string): { x: number; y: number }[] {
+  const tokens = pathData.match(/[a-zA-Z]|-?\d*\.?\d+(?:e[-+]?\d+)?/g) || [];
+  const nodes: { x: number; y: number }[] = [];
+  let i = 0;
+  let command = '';
+  let current = { x: 0, y: 0 };
+  let start = { x: 0, y: 0 };
+
+  const isCommand = (token: string): boolean => /^[a-zA-Z]$/.test(token);
+  const addNode = (x: number, y: number) => {
+    const last = nodes[nodes.length - 1];
+    if (!last || last.x !== x || last.y !== y) {
+      nodes.push({ x, y });
+    }
+  };
+
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (isCommand(token)) {
+      command = token;
+      i += 1;
+      if (command === 'Z' || command === 'z') {
+        current = { x: start.x, y: start.y };
+        addNode(current.x, current.y);
+        continue;
+      }
+    }
+
+    if (!command) {
+      i += 1;
+      continue;
+    }
+
+    const cmdUpper = command.toUpperCase();
+    const isRelative = command !== cmdUpper;
+    const hasNumber = () => i < tokens.length && !isCommand(tokens[i]);
+    const readNumber = () => parseFloat(tokens[i++]);
+
+    switch (cmdUpper) {
+      case 'M': {
+        let first = true;
+        while (hasNumber()) {
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          if (first) {
+            start = { x: current.x, y: current.y };
+            first = false;
+          }
+          addNode(current.x, current.y);
+        }
+        break;
+      }
+      case 'L':
+        while (hasNumber()) {
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'H':
+        while (hasNumber()) {
+          const x = readNumber();
+          if (Number.isNaN(x)) break;
+          current = isRelative ? { x: current.x + x, y: current.y } : { x, y: current.y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'V':
+        while (hasNumber()) {
+          const y = readNumber();
+          if (Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x, y: current.y + y } : { x: current.x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'C':
+        while (hasNumber()) {
+          if (i + 5 >= tokens.length) break;
+          readNumber();
+          readNumber();
+          readNumber();
+          readNumber();
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'S':
+        while (hasNumber()) {
+          if (i + 3 >= tokens.length) break;
+          readNumber();
+          readNumber();
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'Q':
+        while (hasNumber()) {
+          if (i + 3 >= tokens.length) break;
+          readNumber();
+          readNumber();
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'T':
+        while (hasNumber()) {
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      case 'A':
+        while (hasNumber()) {
+          if (i + 6 >= tokens.length) break;
+          readNumber();
+          readNumber();
+          readNumber();
+          readNumber();
+          readNumber();
+          const x = readNumber();
+          const y = readNumber();
+          if (Number.isNaN(x) || Number.isNaN(y)) break;
+          current = isRelative ? { x: current.x + x, y: current.y + y } : { x, y };
+          addNode(current.x, current.y);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  return nodes;
+}
+
+type Matrix2D = {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+};
+
+const IDENTITY_MATRIX: Matrix2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+
+function multiplyMatrix(left: Matrix2D, right: Matrix2D): Matrix2D {
+  return {
+    a: left.a * right.a + left.c * right.b,
+    b: left.b * right.a + left.d * right.b,
+    c: left.a * right.c + left.c * right.d,
+    d: left.b * right.c + left.d * right.d,
+    e: left.a * right.e + left.c * right.f + left.e,
+    f: left.b * right.e + left.d * right.f + left.f,
+  };
+}
+
+function parseTransformList(transformText: string): Matrix2D {
+  let matrix = { ...IDENTITY_MATRIX };
+  const regex = /(\w+)\(([^)]+)\)/g;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(transformText)) !== null) {
+    const type = match[1];
+    const values = match[2]
+      .trim()
+      .split(/[\s,]+/)
+      .map(value => parseFloat(value))
+      .filter(value => !Number.isNaN(value));
+
+    switch (type) {
+      case 'matrix':
+        if (values.length >= 6) {
+          const [a, b, c, d, e, f] = values;
+          matrix = multiplyMatrix(matrix, { a, b, c, d, e, f });
+        }
+        break;
+      case 'translate': {
+        const [tx, ty = 0] = values;
+        matrix = multiplyMatrix(matrix, { a: 1, b: 0, c: 0, d: 1, e: tx, f: ty });
+        break;
+      }
+      case 'scale': {
+        const [sx, sy = sx] = values;
+        matrix = multiplyMatrix(matrix, { a: sx, b: 0, c: 0, d: sy, e: 0, f: 0 });
+        break;
+      }
+      case 'rotate': {
+        const [angle, cx, cy] = values;
+        const radians = (angle * Math.PI) / 180;
+        const cos = Math.cos(radians);
+        const sin = Math.sin(radians);
+        const rotation: Matrix2D = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+        if (cx !== undefined && cy !== undefined) {
+          const translateTo = { a: 1, b: 0, c: 0, d: 1, e: cx, f: cy };
+          const translateBack = { a: 1, b: 0, c: 0, d: 1, e: -cx, f: -cy };
+          matrix = multiplyMatrix(matrix, translateTo);
+          matrix = multiplyMatrix(matrix, rotation);
+          matrix = multiplyMatrix(matrix, translateBack);
+        } else {
+          matrix = multiplyMatrix(matrix, rotation);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return matrix;
+}
+
+function getAccumulatedTransform(element: Element, root: Element): Matrix2D {
+  let matrix = { ...IDENTITY_MATRIX };
+  let current: Element | null = element;
+
+  while (current && current !== root) {
+    const transform = current.getAttribute('transform');
+    if (transform) {
+      const localMatrix = parseTransformList(transform);
+      matrix = multiplyMatrix(localMatrix, matrix);
+    }
+    current = current.parentElement;
+  }
+
+  return matrix;
+}
+
+function createSymbolElement(
+  doc: Document,
+  symbolType: 'circle' | 'square' | 'triangle' | 'hexagon',
+  x: number,
+  y: number,
+  size: number,
+  strokeWidth: number,
+  strokeColor: string,
+  fillColor: string,
+  noFill: boolean
+): SVGElement {
+  const half = size / 2;
+  let symbol: SVGElement;
+
+  switch (symbolType) {
+    case 'circle': {
+      const circle = doc.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      circle.setAttribute('cx', x.toString());
+      circle.setAttribute('cy', y.toString());
+      circle.setAttribute('r', half.toString());
+      symbol = circle;
+      break;
+    }
+    case 'square': {
+      const rect = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', (x - half).toString());
+      rect.setAttribute('y', (y - half).toString());
+      rect.setAttribute('width', size.toString());
+      rect.setAttribute('height', size.toString());
+      symbol = rect;
+      break;
+    }
+    case 'triangle': {
+      const tri = doc.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      const points = [
+        `${x} ${y - half}`,
+        `${x - half} ${y + half}`,
+        `${x + half} ${y + half}`,
+      ].join(' ');
+      tri.setAttribute('points', points);
+      symbol = tri;
+      break;
+    }
+    case 'hexagon':
+    default: {
+      const hex = doc.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      const points = [];
+      for (let i = 0; i < 6; i++) {
+        const angle = (Math.PI / 3) * i;
+        const px = x + half * Math.cos(angle);
+        const py = y + half * Math.sin(angle);
+        points.push(`${px} ${py}`);
+      }
+      hex.setAttribute('points', points.join(' '));
+      symbol = hex;
+      break;
+    }
+  }
+
+  symbol.setAttribute('stroke', strokeColor);
+  symbol.setAttribute('stroke-width', strokeWidth.toString());
+  symbol.setAttribute('fill', noFill ? 'none' : fillColor);
+
+  return symbol;
+}
+
 function getLayerFillColorForShape(
   process: ProcessNode,
   shapeIndex: number,
@@ -445,6 +753,9 @@ function applyProcessToShapes(
     releaseLayerImage(layerId, params.imageDataUrl);
   } else {
     releaseLayerImage(layerId, null);
+  }
+  if (process.type !== 'symbolOnNodes') {
+    svgElement.querySelectorAll(`[data-symbol-layer="${layerId}"]`).forEach(node => node.remove());
   }
 
   // Handle gradient process specially
@@ -688,6 +999,56 @@ function applyProcessToShapes(
       // Fill colors are now handled by blending logic above
       break;
       break;
+
+    case 'symbolOnNodes': {
+      svgElement.querySelectorAll(`[data-symbol-layer="${layerId}"]`).forEach(node => node.remove());
+      let symbolsGroup = svgElement.querySelector(`g[data-symbol-layer="${layerId}"]`) as SVGGElement | null;
+      if (!symbolsGroup) {
+        symbolsGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        symbolsGroup.setAttribute('data-symbol-layer', layerId);
+        svgElement.appendChild(symbolsGroup);
+      } else {
+        symbolsGroup.innerHTML = '';
+      }
+      const strokeColor = process.params.usePalette
+        ? palette[Math.max(0, Math.min(palette.length - 1, process.params.strokePaletteIndex))] || '#000000'
+        : process.params.strokeColor;
+      const fillColor = process.params.usePalette
+        ? palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff'
+        : process.params.fillColor;
+      const scale = Math.max(0.1, process.params.scale);
+      const size = 6 * scale;
+
+      shapes.forEach(shape => {
+        if (shape.tagName.toLowerCase() !== 'path') return;
+        const d = shape.getAttribute('d');
+        if (!d) return;
+        const nodes = parsePathNodes(d);
+        if (nodes.length === 0) return;
+        const transformMatrix = getAccumulatedTransform(shape, svgElement);
+        nodes.forEach(node => {
+          let x = node.x;
+          let y = node.y;
+          if (transformMatrix) {
+            x = transformMatrix.a * node.x + transformMatrix.c * node.y + transformMatrix.e;
+            y = transformMatrix.b * node.x + transformMatrix.d * node.y + transformMatrix.f;
+          }
+          const symbol = createSymbolElement(
+            document,
+            process.params.symbolType,
+            x,
+            y,
+            size,
+            process.params.strokeWidth,
+            strokeColor,
+            fillColor,
+            process.params.noFill
+          );
+          symbolsGroup.appendChild(symbol);
+        });
+      });
+      break;
+    }
 
     case 'hatch':
       console.log('Applying hatch to', shapes.length, 'shapes');

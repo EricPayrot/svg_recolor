@@ -6,7 +6,6 @@ export interface DocumentState {
   inputSvgFilename: string | null;
   strippedSvgText: string | null;
   globals: {
-    globalStrokeWidth: number;
     palette: string[];
       randomization: {
         seed: number;
@@ -79,14 +78,14 @@ export type ProcessNode =
   | { type: 'fillFromPalette'; params: { mode: 'random'; seed: number } }
   | { type: 'fillVariations'; params: { seed: number; c1: string; c2: string; c3: string | null; c4: string | null; usePalette: boolean; i1: number; i2: number; i3: number | null; i4: number | null } }
   | { type: 'hatch'; params: { spacing: number; lineWidth: number; angleDeg: number; strokeColor: string; fillColor: string; noFill: boolean; usePalette: boolean; strokePaletteIndex: number; fillPaletteIndex: number } }
-  | { type: 'dots'; params: { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean; usePalette: boolean; dotPaletteIndex: number; fillPaletteIndex: number } };
+  | { type: 'dots'; params: { spacing: number; dotSize: number; angleDeg: number; dotColor: string; fillColor: string; noFill: boolean; usePalette: boolean; dotPaletteIndex: number; fillPaletteIndex: number } }
+  | { type: 'symbolOnNodes'; params: { symbolType: 'circle' | 'square' | 'triangle' | 'hexagon'; scale: number; strokeWidth: number; strokeColor: string; fillColor: string; noFill: boolean; usePalette: boolean; strokePaletteIndex: number; fillPaletteIndex: number } };
 
 export type Action =
   | { type: 'SET_INPUT_SVG_TEXT'; payload: string }
   | { type: 'SET_INPUT_SVG_FILENAME'; payload: string }
   | { type: 'SET_STRIPPED_SVG_TEXT'; payload: string }
   | { type: 'TOGGLE_EXPANDED'; payload: string }
-  | { type: 'SET_GLOBAL_STROKE_WIDTH'; payload: number }
   | { type: 'SET_GLOBAL_PALETTE_COLOR'; payload: { index: number; color: string } }
   | { type: 'SET_GLOBAL_PALETTE'; payload: { colors: string[] } }
   | { type: 'ADD_LAYER'; payload: {} }
@@ -192,6 +191,18 @@ function getDefaultProcessParams(type: ProcessNode['type']): ProcessNode['params
         color1Index: 0,
         color2Index: 1
       };
+    case 'symbolOnNodes':
+      return {
+        symbolType: 'circle',
+        scale: 5,
+        strokeWidth: 1,
+        strokeColor: '#000000',
+        fillColor: '#ffffff',
+        noFill: false,
+        usePalette: true,
+        strokePaletteIndex: 0,
+        fillPaletteIndex: 1
+      };
     default:
       return {};
   }
@@ -204,7 +215,6 @@ export function createDefaultState(): DocumentState {
     inputSvgFilename: null,
     strippedSvgText: null,
     globals: {
-      globalStrokeWidth: 1,
       palette: ['#000000', '#ffffff', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#00ffff', '#ff00ff'],
       randomization: {
         seed: 1,
@@ -301,15 +311,6 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
         ui: {
           ...state.ui,
           expandedKeys: newExpandedKeys,
-        },
-      };
-
-    case 'SET_GLOBAL_STROKE_WIDTH':
-      return {
-        ...state,
-        globals: {
-          ...state.globals,
-          globalStrokeWidth: action.payload,
         },
       };
 
@@ -820,7 +821,7 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
 
           // Randomize process type first if enabled
           if (settings.enabled.processType) {
-            const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots', 'gradient'];
+            const allowedTypes: ProcessNode['type'][] = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots', 'gradient', 'symbolOnNodes'];
             const newType = randomChoice(layerRng, allowedTypes) || 'fillSolid';
 
             // Set default params for the new type
@@ -884,6 +885,19 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                   color2Index: 1,
                 }};
                 break;
+              case 'symbolOnNodes':
+                newProcess = { type: 'symbolOnNodes', params: {
+                  symbolType: 'circle',
+                  scale: 5,
+                  strokeWidth: 1,
+                  strokeColor: randomColor(layerRng),
+                  fillColor: randomColor(layerRng),
+                  noFill: false,
+                  usePalette: true,
+                  strokePaletteIndex: 0,
+                  fillPaletteIndex: 1,
+                }};
+                break;
               default:
                 // Keep existing process if type is not supported
                 break;
@@ -945,6 +959,15 @@ export function reducer(state: DocumentState, action: Action): DocumentState {
                 } else {
                   newProcess.params.color1 = randomColor(layerRng);
                   newProcess.params.color2 = randomColor(layerRng);
+                }
+                break;
+              case 'symbolOnNodes':
+                if (newProcess.params.usePalette) {
+                  newProcess.params.strokePaletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                  newProcess.params.fillPaletteIndex = randomInt(layerRng, 0, Math.max(0, paletteSize - 1));
+                } else {
+                  newProcess.params.strokeColor = randomColor(layerRng);
+                  newProcess.params.fillColor = randomColor(layerRng);
                 }
                 break;
             }
@@ -1216,13 +1239,26 @@ export function parseDocument(jsonText: string): DocumentState {
           ...layer.process.params,
         };
       }
+      if (layer.process?.type === 'symbolOnNodes') {
+        layer.process.params = {
+          symbolType: 'circle',
+          scale: 5,
+          strokeWidth: 1,
+          strokeColor: '#000000',
+          fillColor: '#ffffff',
+          noFill: false,
+          usePalette: true,
+          strokePaletteIndex: 0,
+          fillPaletteIndex: 1,
+          ...layer.process.params,
+        };
+      }
       return layer;
     });
   }
 
   if (!parsed.globals) {
     parsed.globals = {
-      globalStrokeWidth: 1,
       palette: [...defaultPalette],
       randomization: {
         seed: 1,

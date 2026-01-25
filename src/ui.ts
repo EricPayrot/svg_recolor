@@ -62,7 +62,7 @@ export function renderControlPanel(
     panel.innerHTML = '';
 
     // Global section
-    const globalNode = renderGlobalNode(state, dispatch, stats, processedSvgText, processingStats);
+    const globalNode = renderGlobalNode(state, dispatch, stats, processedSvgText);
     panel.appendChild(globalNode);
 
     // Randomization section
@@ -70,7 +70,7 @@ export function renderControlPanel(
     panel.appendChild(randomizationNode);
 
     // Layers section
-    const layersNode = renderLayersNode(state, dispatch);
+    const layersNode = renderLayersNode(state, dispatch, processingStats);
     panel.appendChild(layersNode);
   } catch (error) {
     console.error('Error rendering control panel:', error);
@@ -356,8 +356,7 @@ function renderGlobalNode(
   state: DocumentState,
   dispatch: (action: Action) => void,
   stats: SvgStats | null,
-  processedSvgText: string | null,
-  processingStats: ProcessingStats | null
+  processedSvgText: string | null
 ): HTMLElement {
   const node = createTreeNode('Global', 'global', 0, state.ui.expandedKeys['global']);
   const header = node.querySelector('.tree-node-header')!;
@@ -395,56 +394,13 @@ function renderGlobalNode(
     const statsDiv = document.createElement('div');
     statsDiv.className = 'stats-panel';
     let statsHtml = `
-      <div><strong>Layers:</strong> ${stats.layersCount}</div>
       <div><strong>Shapes:</strong> ${stats.shapesCount}</div>
     `;
 
-    // Add per-layer selected counts
-    if (processingStats && processingStats.layerStats.length > 0) {
-      statsHtml += '<div><strong>Layer Selections:</strong></div>';
-      processingStats.layerStats.forEach(layerStat => {
-        const layer = state.layers.find(l => l.id === layerStat.layerId);
-        const layerName = layer ? layer.name : layerStat.layerId;
-        statsHtml += `<div style="margin-left: 8px;">${layerName}: ${layerStat.selectedCount} shapes</div>`;
-      });
-    }
 
     statsDiv.innerHTML = statsHtml;
     content.appendChild(statsDiv);
   }
-
-  // Global stroke width
-  const strokeWidthRow = document.createElement('div');
-  strokeWidthRow.className = 'parameter-row';
-
-  const strokeWidthLabel = document.createElement('label');
-  strokeWidthLabel.textContent = 'Global Stroke Width:';
-  strokeWidthLabel.className = 'tree-label';
-  strokeWidthRow.appendChild(strokeWidthLabel);
-
-  const strokeWidthInput = document.createElement('input');
-  strokeWidthInput.type = 'number';
-  strokeWidthInput.min = '0';
-  strokeWidthInput.step = '0.1';
-  strokeWidthInput.value = state.globals.globalStrokeWidth.toString();
-  strokeWidthInput.className = 'tree-input';
-  strokeWidthInput.addEventListener('change', (e) => {
-    const value = parseFloat((e.target as HTMLInputElement).value);
-    if (!isNaN(value)) {
-      dispatch({ type: 'SET_GLOBAL_STROKE_WIDTH', payload: value });
-    }
-  });
-
-  strokeWidthInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      const value = parseFloat((e.target as HTMLInputElement).value);
-      if (!isNaN(value)) {
-        dispatch({ type: 'SET_GLOBAL_STROKE_WIDTH', payload: value });
-      }
-    }
-  });
-  strokeWidthRow.appendChild(strokeWidthInput);
-  content.appendChild(strokeWidthRow);
 
   // Global palette
   const paletteRow = document.createElement('div');
@@ -652,7 +608,7 @@ function renderRandomizationNode(state: DocumentState, dispatch: (action: Action
 }
 
 
-function renderLayersNode(state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
+function renderLayersNode(state: DocumentState, dispatch: (action: Action) => void, processingStats: ProcessingStats | null): HTMLElement {
   const node = createTreeNode('Layers', 'layers', 0, state.ui.expandedKeys['layers']);
   const header = node.querySelector('.tree-node-header')!;
   header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: 'layers' }));
@@ -668,7 +624,7 @@ function renderLayersNode(state: DocumentState, dispatch: (action: Action) => vo
 
   // Render each layer
   state.layers.forEach(layer => {
-    const layerNode = renderLayerNode(layer, state, dispatch);
+    const layerNode = renderLayerNode(layer, state, dispatch, processingStats);
     content.appendChild(layerNode);
   });
 
@@ -771,6 +727,81 @@ function renderLayerThumbnail(layer: Layer, palette: string[]): HTMLElement {
       thumbnail.style.backgroundSize = `${dotSpacing}px ${dotSpacing}px`;
       break;
 
+    case 'symbolOnNodes': {
+      const stroke = process.params.usePalette
+        ? getPaletteColor(process.params.strokePaletteIndex)
+        : process.params.strokeColor;
+      const fill = process.params.usePalette
+        ? getPaletteColor(process.params.fillPaletteIndex)
+        : process.params.fillColor;
+      const noFill = process.params.noFill;
+      const scale = Math.max(0.1, process.params.scale);
+      const size = Math.min(16, 4 * scale + 6);
+      const half = size / 2;
+
+      thumbnail.style.backgroundImage = 'none';
+      thumbnail.style.backgroundColor = 'transparent';
+
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 20 20');
+      svg.setAttribute('width', '100%');
+      svg.setAttribute('height', '100%');
+      svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
+      let shape: SVGElement;
+      switch (process.params.symbolType) {
+        case 'circle': {
+          const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+          circle.setAttribute('cx', '10');
+          circle.setAttribute('cy', '10');
+          circle.setAttribute('r', half.toString());
+          shape = circle;
+          break;
+        }
+        case 'square': {
+          const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+          rect.setAttribute('x', (10 - half).toString());
+          rect.setAttribute('y', (10 - half).toString());
+          rect.setAttribute('width', size.toString());
+          rect.setAttribute('height', size.toString());
+          shape = rect;
+          break;
+        }
+        case 'triangle': {
+          const tri = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+          const points = [
+            `10 ${10 - half}`,
+            `${10 - half} ${10 + half}`,
+            `${10 + half} ${10 + half}`,
+          ].join(' ');
+          tri.setAttribute('points', points);
+          shape = tri;
+          break;
+        }
+        case 'hexagon':
+        default: {
+          const hex = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+          const points = [];
+          for (let i = 0; i < 6; i++) {
+            const angle = (Math.PI / 3) * i;
+            const px = 10 + half * Math.cos(angle);
+            const py = 10 + half * Math.sin(angle);
+            points.push(`${px} ${py}`);
+          }
+          hex.setAttribute('points', points.join(' '));
+          shape = hex;
+          break;
+        }
+      }
+
+      shape.setAttribute('stroke', stroke);
+      shape.setAttribute('stroke-width', Math.max(1, process.params.strokeWidth).toString());
+      shape.setAttribute('fill', noFill ? 'none' : fill);
+      svg.appendChild(shape);
+      thumbnail.appendChild(svg);
+      break;
+    }
+
     default:
       // Neutral placeholder with subtle diagonal stripes
       thumbnail.style.backgroundColor = '#ddd';
@@ -782,7 +813,7 @@ function renderLayerThumbnail(layer: Layer, palette: string[]): HTMLElement {
   return thumbnail;
 }
 
-function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: Action) => void): HTMLElement {
+function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: Action) => void, processingStats: ProcessingStats | null): HTMLElement {
   const node = createTreeNode('', `layer:${layer.id}`, 1, state.ui.expandedKeys[`layer:${layer.id}`]);
   const header = node.querySelector('.tree-node-header')!;
   header.addEventListener('click', () => dispatch({ type: 'TOGGLE_EXPANDED', payload: `layer:${layer.id}` }));
@@ -798,7 +829,15 @@ function renderLayerNode(layer: Layer, state: DocumentState, dispatch: (action: 
   // Layer name (plain text, not editable)
   const nameSpan = document.createElement('span');
   nameSpan.className = 'layer-name';
-  nameSpan.textContent = layer.name;
+
+  // Get layer index from position in layers array (1-based)
+  const layerIndex = state.layers.findIndex(l => l.id === layer.id) + 1;
+
+  // Get selected count from processing stats
+  const layerStat = processingStats?.layerStats.find(stat => stat.layerId === layer.id);
+  const selectedCount = layerStat?.selectedCount || 0;
+
+  nameSpan.textContent = `L${layerIndex} (${selectedCount})`;
   controlsDiv.appendChild(nameSpan);
 
   // Visibility toggle
@@ -1710,7 +1749,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   const typeSelect = document.createElement('select');
   typeSelect.className = 'tree-select';
-  const processTypes = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots', 'gradient'];
+  const processTypes = ['fillSolid', 'stroke', 'fillFromImage', 'fillVariations', 'hatch', 'dots', 'gradient', 'symbolOnNodes'];
   processTypes.forEach(type => {
     const option = document.createElement('option');
     option.value = type;
@@ -2320,6 +2359,285 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
         content.appendChild(colorRow);
       });
+    }
+  } else if (layer.process.type === 'symbolOnNodes') {
+    const params = layer.process.params as {
+      symbolType: 'circle' | 'square' | 'triangle' | 'hexagon';
+      scale: number;
+      strokeWidth: number;
+      strokeColor: string;
+      fillColor: string;
+      noFill: boolean;
+      usePalette: boolean;
+      strokePaletteIndex: number;
+      fillPaletteIndex: number;
+    };
+    const palette = state.globals.palette;
+
+    const symbolRow = document.createElement('div');
+    symbolRow.className = 'parameter-row';
+
+    const symbolLabel = document.createElement('label');
+    symbolLabel.textContent = 'Symbol:';
+    symbolLabel.className = 'tree-label';
+    symbolRow.appendChild(symbolLabel);
+
+    const symbolSelect = document.createElement('select');
+    symbolSelect.className = 'tree-select';
+    ['circle', 'square', 'triangle', 'hexagon'].forEach(type => {
+      const option = document.createElement('option');
+      option.value = type;
+      option.textContent = type;
+      option.selected = params.symbolType === type;
+      symbolSelect.appendChild(option);
+    });
+    symbolSelect.addEventListener('change', (e) => {
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'symbolType', value: (e.target as HTMLSelectElement).value }
+      });
+    });
+    symbolRow.appendChild(symbolSelect);
+    content.appendChild(symbolRow);
+
+    const scaleRow = document.createElement('div');
+    scaleRow.className = 'parameter-row';
+
+    const scaleLabel = document.createElement('label');
+    scaleLabel.textContent = 'Scale:';
+    scaleLabel.className = 'tree-label';
+    scaleRow.appendChild(scaleLabel);
+
+    const scaleInput = document.createElement('input');
+    scaleInput.type = 'number';
+    scaleInput.min = '0.1';
+    scaleInput.step = '0.1';
+    scaleInput.value = params.scale.toString();
+    scaleInput.className = 'tree-input';
+    scaleInput.addEventListener('change', (e) => {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value > 0) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'scale', value }
+        });
+      }
+    });
+    scaleRow.appendChild(scaleInput);
+    content.appendChild(scaleRow);
+
+    const strokeWidthRow = document.createElement('div');
+    strokeWidthRow.className = 'parameter-row';
+
+    const strokeWidthLabel = document.createElement('label');
+    strokeWidthLabel.textContent = 'Stroke Width:';
+    strokeWidthLabel.className = 'tree-label';
+    strokeWidthRow.appendChild(strokeWidthLabel);
+
+    const strokeWidthInput = document.createElement('input');
+    strokeWidthInput.type = 'number';
+    strokeWidthInput.min = '0';
+    strokeWidthInput.step = '0.1';
+    strokeWidthInput.value = params.strokeWidth.toString();
+    strokeWidthInput.className = 'tree-input';
+    strokeWidthInput.addEventListener('change', (e) => {
+      const value = parseFloat((e.target as HTMLInputElement).value);
+      if (!isNaN(value) && value >= 0) {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'strokeWidth', value }
+        });
+      }
+    });
+    strokeWidthRow.appendChild(strokeWidthInput);
+    content.appendChild(strokeWidthRow);
+
+    const noFillRow = document.createElement('div');
+    noFillRow.className = 'parameter-row';
+
+    const noFillLabel = document.createElement('label');
+    noFillLabel.textContent = 'No Fill:';
+    noFillLabel.className = 'tree-label';
+    noFillRow.appendChild(noFillLabel);
+
+    const noFillCheckbox = document.createElement('input');
+    noFillCheckbox.type = 'checkbox';
+    noFillCheckbox.checked = params.noFill;
+    noFillCheckbox.className = 'tree-checkbox';
+    noFillCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'noFill', value: enabled }
+      });
+    });
+    noFillRow.appendChild(noFillCheckbox);
+    content.appendChild(noFillRow);
+
+    const usePaletteRow = document.createElement('div');
+    usePaletteRow.className = 'parameter-row';
+
+    const usePaletteLabel = document.createElement('label');
+    usePaletteLabel.textContent = 'Use palette:';
+    usePaletteLabel.className = 'tree-label';
+    usePaletteRow.appendChild(usePaletteLabel);
+
+    const usePaletteCheckbox = document.createElement('input');
+    usePaletteCheckbox.type = 'checkbox';
+    usePaletteCheckbox.checked = params.usePalette;
+    usePaletteCheckbox.className = 'tree-checkbox';
+    usePaletteCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'usePalette', value: enabled }
+      });
+    });
+    usePaletteRow.appendChild(usePaletteCheckbox);
+    content.appendChild(usePaletteRow);
+
+    const strokeRow = document.createElement('div');
+    strokeRow.className = 'parameter-row';
+
+    const strokeLabel = document.createElement('label');
+    strokeLabel.textContent = 'Stroke:';
+    strokeLabel.className = 'tree-label';
+    strokeRow.appendChild(strokeLabel);
+
+    if (params.usePalette) {
+      const select = createPaletteSelect(palette, params.strokePaletteIndex, (nextIndex) => {
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'strokePaletteIndex', value: nextIndex }
+        });
+      });
+      strokeRow.appendChild(select);
+    } else {
+      const strokeButton = document.createElement('button');
+      strokeButton.className = 'color-picker-button';
+      strokeButton.style.cssText = `
+        background: ${params.strokeColor};
+        border: 1px solid #ccc;
+        border-radius: 3px;
+        width: 30px;
+        height: 20px;
+        cursor: pointer;
+        display: inline-block;
+        position: relative;
+      `;
+      strokeButton.title = 'Click to open color picker';
+
+      const strokeInput = document.createElement('input');
+      strokeInput.type = 'color';
+      strokeInput.value = params.strokeColor;
+      strokeInput.style.cssText = `
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 30px;
+        height: 20px;
+        opacity: 0;
+        cursor: pointer;
+        border: none;
+      `;
+      strokeInput.className = 'tree-input color-input';
+
+      strokeInput.addEventListener('input', (e) => {
+        const newColor = (e.target as HTMLInputElement).value;
+        dispatch({
+          type: 'SET_PROCESS_PARAM',
+          payload: { layerId: layer.id, param: 'strokeColor', value: newColor }
+        });
+        strokeButton.style.background = newColor;
+        strokeInput.value = newColor;
+      });
+
+      const handleStrokeOutsideClick = (e: MouseEvent) => {
+        if (!strokeButton.contains(e.target as Node)) {
+          document.removeEventListener('click', handleStrokeOutsideClick);
+        }
+      };
+
+      strokeInput.addEventListener('focus', () => {
+        setTimeout(() => document.addEventListener('click', handleStrokeOutsideClick), 10);
+      });
+
+      strokeButton.appendChild(strokeInput);
+      strokeRow.appendChild(strokeButton);
+    }
+    content.appendChild(strokeRow);
+
+    const fillRow = document.createElement('div');
+    fillRow.className = 'parameter-row';
+
+    const fillLabel = document.createElement('label');
+    fillLabel.textContent = 'Fill:';
+    fillLabel.className = 'tree-label';
+    fillRow.appendChild(fillLabel);
+
+    if (!params.noFill) {
+      if (params.usePalette) {
+        const select = createPaletteSelect(palette, params.fillPaletteIndex, (nextIndex) => {
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: 'fillPaletteIndex', value: nextIndex }
+          });
+        });
+        fillRow.appendChild(select);
+      } else {
+        const fillButton = document.createElement('button');
+        fillButton.className = 'color-picker-button';
+        fillButton.style.cssText = `
+          background: ${params.fillColor};
+          border: 1px solid #ccc;
+          border-radius: 3px;
+          width: 30px;
+          height: 20px;
+          cursor: pointer;
+          display: inline-block;
+          position: relative;
+        `;
+        fillButton.title = 'Click to open color picker';
+
+        const fillInput = document.createElement('input');
+        fillInput.type = 'color';
+        fillInput.value = params.fillColor;
+        fillInput.style.cssText = `
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 30px;
+          height: 20px;
+          opacity: 0;
+          cursor: pointer;
+          border: none;
+        `;
+        fillInput.className = 'tree-input color-input';
+
+        fillInput.addEventListener('input', (e) => {
+          const newColor = (e.target as HTMLInputElement).value;
+          dispatch({
+            type: 'SET_PROCESS_PARAM',
+            payload: { layerId: layer.id, param: 'fillColor', value: newColor }
+          });
+          fillButton.style.background = newColor;
+          fillInput.value = newColor;
+        });
+
+        const handleFillOutsideClick = (e: MouseEvent) => {
+          if (!fillButton.contains(e.target as Node)) {
+            document.removeEventListener('click', handleFillOutsideClick);
+          }
+        };
+
+        fillInput.addEventListener('focus', () => {
+          setTimeout(() => document.addEventListener('click', handleFillOutsideClick), 10);
+        });
+
+        fillButton.appendChild(fillInput);
+        fillRow.appendChild(fillButton);
+      }
+      content.appendChild(fillRow);
     }
   } else if (layer.process.type === 'hatch') {
     const params = layer.process.params as {
