@@ -1698,7 +1698,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     'normal', 'darken', 'multiply', 'colorBurn', 'linearBurn',
     'lighten', 'screen', 'colorDodge', 'linearDodge', 'overlay',
     'softLight', 'hardLight', 'vividLight', 'linearLight', 'pinLight',
-    'hardMix', 'difference', 'exclusion', 'subtract', 'divide'
+    'hardMix', 'hue', 'difference', 'exclusion', 'subtract', 'divide'
   ];
   blendModes.forEach(mode => {
     const option = document.createElement('option');
@@ -1768,7 +1768,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
   // Parameter controls based on process type
   if (layer.process.type === 'fillSolid') {
-    const params = layer.process.params as { color: string; usePalette: boolean; paletteIndex: number };
+    const params = layer.process.params as { color: string; usePalette: boolean; paletteIndex: number; tint: boolean };
     const palette = state.globals.palette;
 
     const usePaletteRow = document.createElement('div');
@@ -1792,6 +1792,28 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     });
     usePaletteRow.appendChild(usePaletteCheckbox);
     content.appendChild(usePaletteRow);
+
+    const tintRow = document.createElement('div');
+    tintRow.className = 'parameter-row';
+
+    const tintLabel = document.createElement('label');
+    tintLabel.textContent = 'Tint:';
+    tintLabel.className = 'tree-label';
+    tintRow.appendChild(tintLabel);
+
+    const tintCheckbox = document.createElement('input');
+    tintCheckbox.type = 'checkbox';
+    tintCheckbox.checked = params.tint;
+    tintCheckbox.className = 'tree-checkbox';
+    tintCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'tint', value: enabled }
+      });
+    });
+    tintRow.appendChild(tintCheckbox);
+    content.appendChild(tintRow);
 
     if (params.usePalette) {
       const paletteRow = document.createElement('div');
@@ -2021,6 +2043,30 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
 
     content.appendChild(colorRow);
   } else if (layer.process.type === 'fillFromImage') {
+    const params = layer.process.params as { tint: boolean };
+
+    const tintRow = document.createElement('div');
+    tintRow.className = 'parameter-row';
+
+    const tintLabel = document.createElement('label');
+    tintLabel.textContent = 'Tint:';
+    tintLabel.className = 'tree-label';
+    tintRow.appendChild(tintLabel);
+
+    const tintCheckbox = document.createElement('input');
+    tintCheckbox.type = 'checkbox';
+    tintCheckbox.checked = params.tint;
+    tintCheckbox.className = 'tree-checkbox';
+    tintCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'tint', value: enabled }
+      });
+    });
+    tintRow.appendChild(tintCheckbox);
+    content.appendChild(tintRow);
+
     // Image drop zone
     const imageRow = document.createElement('div');
     imageRow.className = 'parameter-row';
@@ -2147,6 +2193,7 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
       i2: number;
       i3: number | null;
       i4: number | null;
+      tint: boolean;
     };
     const palette = state.globals.palette;
 
@@ -2195,6 +2242,28 @@ function renderProcessNode(layer: Layer, state: DocumentState, dispatch: (action
     });
     usePaletteRow.appendChild(usePaletteCheckbox);
     content.appendChild(usePaletteRow);
+
+    const tintRow = document.createElement('div');
+    tintRow.className = 'parameter-row';
+
+    const tintLabel = document.createElement('label');
+    tintLabel.textContent = 'Tint:';
+    tintLabel.className = 'tree-label';
+    tintRow.appendChild(tintLabel);
+
+    const tintCheckbox = document.createElement('input');
+    tintCheckbox.type = 'checkbox';
+    tintCheckbox.checked = params.tint;
+    tintCheckbox.className = 'tree-checkbox';
+    tintCheckbox.addEventListener('change', (e) => {
+      const enabled = (e.target as HTMLInputElement).checked;
+      dispatch({
+        type: 'SET_PROCESS_PARAM',
+        payload: { layerId: layer.id, param: 'tint', value: enabled }
+      });
+    });
+    tintRow.appendChild(tintCheckbox);
+    content.appendChild(tintRow);
 
     if (params.usePalette) {
       const paletteKeys = ['i1', 'i2', 'i3', 'i4'] as const;

@@ -35,6 +35,65 @@ export function lerpRGB(a: RGB, b: RGB, t: number): RGB {
   };
 }
 
+function rgbToHsv(rgb: RGB): { h: number; s: number; v: number } {
+  const r = clamp01(rgb.r);
+  const g = clamp01(rgb.g);
+  const b = clamp01(rgb.b);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  let h = 0;
+  const s = max === 0 ? 0 : delta / max;
+  const v = max;
+
+  if (delta !== 0) {
+    switch (max) {
+      case r:
+        h = ((g - b) / delta) % 6;
+        break;
+      case g:
+        h = (b - r) / delta + 2;
+        break;
+      default:
+        h = (r - g) / delta + 4;
+        break;
+    }
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+
+  return { h, s, v };
+}
+
+function hsvToRgb(hsv: { h: number; s: number; v: number }): RGB {
+  const h = ((hsv.h % 360) + 360) % 360;
+  const s = clamp01(hsv.s);
+  const v = clamp01(hsv.v);
+  const c = v * s;
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+  const m = v - c;
+
+  let r = 0;
+  let g = 0;
+  let b = 0;
+
+  if (h < 60) {
+    r = c; g = x; b = 0;
+  } else if (h < 120) {
+    r = x; g = c; b = 0;
+  } else if (h < 180) {
+    r = 0; g = c; b = x;
+  } else if (h < 240) {
+    r = 0; g = x; b = c;
+  } else if (h < 300) {
+    r = x; g = 0; b = c;
+  } else {
+    r = c; g = 0; b = x;
+  }
+
+  return { r: r + m, g: g + m, b: b + m };
+}
+
 export function blend(mode: BlendMode, base: RGB, top: RGB): RGB {
   switch (mode) {
     case 'normal':
@@ -170,6 +229,12 @@ export function blend(mode: BlendMode, base: RGB, top: RGB): RGB {
         g: hardMixChannel(base.g, top.g),
         b: hardMixChannel(base.b, top.b),
       };
+
+    case 'hue': {
+      const baseHsv = rgbToHsv(base);
+      const topHsv = rgbToHsv(top);
+      return hsvToRgb({ h: topHsv.h, s: baseHsv.s, v: baseHsv.v });
+    }
 
     case 'difference':
       return {

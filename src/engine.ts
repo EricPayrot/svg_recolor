@@ -826,6 +826,10 @@ function applyProcessToShapes(
     }
 
     // Apply blending to current fill colors
+    const shouldTintOnly = process.type === 'fillSolid' || process.type === 'fillVariations' || process.type === 'fillFromImage'
+      ? (process.params as { tint?: boolean }).tint === true
+      : false;
+
     for (let shapeIndex = 0; shapeIndex < allShapes.length; shapeIndex++) {
       const layerRGB = layerFillColors[shapeIndex];
       if (!layerRGB) continue; // Skip if this layer doesn't produce a fill for this shape
@@ -841,8 +845,110 @@ function applyProcessToShapes(
       // Update current fill color
       currentFillColors[shapeIndex] = finalRGB;
 
-      // Apply to the shape element
       const shape = allShapes[shapeIndex];
+
+      if (shouldTintOnly) {
+        let handledTint = false;
+
+        // If the shape is using a gradient, tint its stops to preserve type.
+        const fillAttr = shape.getAttribute('fill');
+        const match = fillAttr ? fillAttr.match(/^url\(#([^)]+)\)$/) : null;
+        if (match) {
+          const gradient = svgElement.querySelector(`#${match[1]}`);
+          const tag = gradient?.tagName?.toLowerCase();
+          if (gradient && (tag === 'lineargradient' || tag === 'radialgradient')) {
+            const stops = gradient.querySelectorAll('stop');
+            stops.forEach(stop => {
+              const stopColor = stop.getAttribute('stop-color');
+              const parsed = stopColor ? parseHexColor(stopColor) : null;
+              if (!parsed) return;
+              const stopRGB = { r: parsed.r / 255, g: parsed.g / 255, b: parsed.b / 255 };
+              const blendedStop = lerpRGB(stopRGB, blend(blendMode, stopRGB, layerRGB), mix);
+              stop.setAttribute('stop-color', toHex(blendedStop));
+            });
+            handledTint = true;
+          }
+        }
+
+        // If this shape has hatch/dots groups, tint their colors.
+        const shapeId = shape.getAttribute('data-shape-id');
+        if (shapeId) {
+          const hatchGroups = svgElement.querySelectorAll(`g[data-hatch-shape="${shapeId}"]`);
+          if (hatchGroups.length > 0) {
+            handledTint = true;
+          }
+          hatchGroups.forEach(hatchGroup => {
+            hatchGroup.querySelectorAll('[stroke]').forEach(node => {
+              const stroke = node.getAttribute('stroke');
+              const parsed = stroke ? parseHexColor(stroke) : null;
+              if (!parsed) return;
+              const strokeRGB = { r: parsed.r / 255, g: parsed.g / 255, b: parsed.b / 255 };
+              const blendedStroke = lerpRGB(strokeRGB, blend(blendMode, strokeRGB, layerRGB), mix);
+              node.setAttribute('stroke', toHex(blendedStroke));
+            });
+            hatchGroup.querySelectorAll('[fill]').forEach(node => {
+              const fill = node.getAttribute('fill');
+              if (!fill || fill === 'none') return;
+              const parsed = parseHexColor(fill);
+              if (!parsed) return;
+              const fillRGB = { r: parsed.r / 255, g: parsed.g / 255, b: parsed.b / 255 };
+              const blendedFill = lerpRGB(fillRGB, blend(blendMode, fillRGB, layerRGB), mix);
+              node.setAttribute('fill', toHex(blendedFill));
+            });
+          });
+
+          const dotsGroups = svgElement.querySelectorAll(`g[data-dots-shape="${shapeId}"]`);
+          if (dotsGroups.length > 0) {
+            handledTint = true;
+          }
+          dotsGroups.forEach(dotsGroup => {
+            dotsGroup.querySelectorAll('[stroke]').forEach(node => {
+              const stroke = node.getAttribute('stroke');
+              const parsed = stroke ? parseHexColor(stroke) : null;
+              if (!parsed) return;
+              const strokeRGB = { r: parsed.r / 255, g: parsed.g / 255, b: parsed.b / 255 };
+              const blendedStroke = lerpRGB(strokeRGB, blend(blendMode, strokeRGB, layerRGB), mix);
+              node.setAttribute('stroke', toHex(blendedStroke));
+            });
+            dotsGroup.querySelectorAll('[fill]').forEach(node => {
+              const fill = node.getAttribute('fill');
+              if (!fill || fill === 'none') return;
+              const parsed = parseHexColor(fill);
+              if (!parsed) return;
+              const fillRGB = { r: parsed.r / 255, g: parsed.g / 255, b: parsed.b / 255 };
+              const blendedFill = lerpRGB(fillRGB, blend(blendMode, fillRGB, layerRGB), mix);
+              node.setAttribute('fill', toHex(blendedFill));
+            });
+            const patternRect = dotsGroup.querySelector('rect[fill^="url("]');
+            if (patternRect) {
+              const fillRef = patternRect.getAttribute('fill') || '';
+              const patternMatch = fillRef.match(/^url\(#([^)]+)\)$/);
+              if (patternMatch) {
+                const pattern = svgElement.querySelector(`#${patternMatch[1]}`);
+                if (pattern) {
+                  pattern.querySelectorAll('circle').forEach(circle => {
+                    const fill = circle.getAttribute('fill');
+                    const parsed = fill ? parseHexColor(fill) : null;
+                    if (!parsed) return;
+                    const fillRGB = { r: parsed.r / 255, g: parsed.g / 255, b: parsed.b / 255 };
+                    const blendedFill = lerpRGB(fillRGB, blend(blendMode, fillRGB, layerRGB), mix);
+                    circle.setAttribute('fill', toHex(blendedFill));
+                  });
+                }
+              }
+            }
+          });
+        }
+
+        if (!handledTint) {
+          // Fallback for solid fills: apply blended color directly.
+          const hexColor = toHex(finalRGB);
+          shape.setAttribute('fill', hexColor);
+        }
+        continue;
+      }
+
+      // Apply to the shape element
       const hexColor = toHex(finalRGB);
       shape.setAttribute('fill', hexColor);
     }
@@ -1052,13 +1158,6 @@ function applyProcessToShapes(
 
     case 'hatch':
       console.log('Applying hatch to', shapes.length, 'shapes');
-      const hatchParams = process.params.usePalette
-        ? {
-            ...process.params,
-            strokeColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.strokePaletteIndex))] || '#000000',
-            fillColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff',
-          }
-        : process.params;
 
       // Create a temporary container for bbox calculations
       const hatchBboxContainer = document.createElement('div');
@@ -1111,9 +1210,41 @@ function applyProcessToShapes(
         // Create clip path for this shape
         createClipPathForShape(svgElement, shape, clipId);
 
+        const shapeIndex = allShapes.indexOf(shape);
+        const baseRGB = currentFillColors[shapeIndex] || { r: 1, g: 1, b: 1 };
+        const rawStroke = process.params.usePalette
+          ? palette[Math.max(0, Math.min(palette.length - 1, process.params.strokePaletteIndex))] || '#000000'
+          : process.params.strokeColor;
+        const rawFill = process.params.usePalette
+          ? palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff'
+          : process.params.fillColor;
+        const strokeParsed = parseHexColor(rawStroke) || { r: 0, g: 0, b: 0 };
+        const fillParsed = parseHexColor(rawFill) || { r: 255, g: 255, b: 255 };
+        const strokeRGB = {
+          r: strokeParsed.r / 255,
+          g: strokeParsed.g / 255,
+          b: strokeParsed.b / 255,
+        };
+        const fillRGB = {
+          r: fillParsed.r / 255,
+          g: fillParsed.g / 255,
+          b: fillParsed.b / 255,
+        };
+        const blendedStroke = toHex(lerpRGB(baseRGB, blend(blendMode, baseRGB, strokeRGB), mix));
+        const blendedFill = toHex(lerpRGB(baseRGB, blend(blendMode, baseRGB, fillRGB), mix));
+        const hatchParams = {
+          ...process.params,
+          strokeColor: blendedStroke,
+          fillColor: blendedFill,
+        };
+
         // Create hatch group positioned at the bounding box coordinates
         // Since both shape and hatch group inherit the same ancestor transforms,
         const hatchGroup = createHatchGroup(document, hatchParams as any, clipId, bbox);
+        const shapeId = shape.getAttribute('data-shape-id');
+        if (shapeId) {
+          hatchGroup.setAttribute('data-hatch-shape', shapeId);
+        }
 
         // Insert the hatch group immediately after the shape
         const parent = shape.parentNode;
@@ -1131,13 +1262,6 @@ function applyProcessToShapes(
 
     case 'dots':
       console.log('Applying dots to', shapes.length, 'shapes');
-      const dotsParams = process.params.usePalette
-        ? {
-            ...process.params,
-            dotColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.dotPaletteIndex))] || '#000000',
-            fillColor: palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff',
-          }
-        : process.params;
 
       // Create a temporary container for bbox calculations
       const dotsBboxContainer = document.createElement('div');
@@ -1188,9 +1312,41 @@ function applyProcessToShapes(
         // Create clip path for this shape
         createClipPathForShape(svgElement, shape, clipId);
 
+        const shapeIndex = allShapes.indexOf(shape);
+        const baseRGB = currentFillColors[shapeIndex] || { r: 1, g: 1, b: 1 };
+        const rawDot = process.params.usePalette
+          ? palette[Math.max(0, Math.min(palette.length - 1, process.params.dotPaletteIndex))] || '#000000'
+          : process.params.dotColor;
+        const rawFill = process.params.usePalette
+          ? palette[Math.max(0, Math.min(palette.length - 1, process.params.fillPaletteIndex))] || '#ffffff'
+          : process.params.fillColor;
+        const dotParsed = parseHexColor(rawDot) || { r: 0, g: 0, b: 0 };
+        const fillParsed = parseHexColor(rawFill) || { r: 255, g: 255, b: 255 };
+        const dotRGB = {
+          r: dotParsed.r / 255,
+          g: dotParsed.g / 255,
+          b: dotParsed.b / 255,
+        };
+        const fillRGB = {
+          r: fillParsed.r / 255,
+          g: fillParsed.g / 255,
+          b: fillParsed.b / 255,
+        };
+        const blendedDot = toHex(lerpRGB(baseRGB, blend(blendMode, baseRGB, dotRGB), mix));
+        const blendedFill = toHex(lerpRGB(baseRGB, blend(blendMode, baseRGB, fillRGB), mix));
+        const dotsParams = {
+          ...process.params,
+          dotColor: blendedDot,
+          fillColor: blendedFill,
+        };
+
         // Create dots group positioned at the bounding box coordinates
         // Since both shape and dots group inherit the same ancestor transforms,
         const dotsGroup = createDotsGroup(svgElement, document, dotsParams as any, clipId, bbox);
+        const shapeId = shape.getAttribute('data-shape-id');
+        if (shapeId) {
+          dotsGroup.setAttribute('data-dots-shape', shapeId);
+        }
 
         // Insert the dots group immediately after the shape
         const parent = shape.parentNode;
